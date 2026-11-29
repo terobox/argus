@@ -24,6 +24,7 @@ type Server struct {
 	store    *storage.Store
 	auth     *auth.Auth
 	alerts   *alert.Evaluator
+	notifier alert.Sender
 	hub      *hub
 	latest   *latestStore
 	logger   *slog.Logger
@@ -41,6 +42,14 @@ func New(store *storage.Store, logger *slog.Logger, a *auth.Auth, alerts *alert.
 // the monitor admin routes still work (CRUD) but manual checks return 503.
 func (s *Server) SetMonitors(r *monitor.Runner) {
 	s.monitors = r
+}
+
+// SetNotifier attaches the notification channels built from the alert config.
+// The test-notification route uses it directly, so a webhook can be verified
+// before any alert rule fires (or before alerting is switched on). It is
+// optional: when nil the test route reports that no channel is configured.
+func (s *Server) SetNotifier(n alert.Sender) {
+	s.notifier = n
 }
 
 // PublishMonitor fans a probe event out to live dashboard clients. The runner
@@ -94,6 +103,9 @@ func (s *Server) Handler() http.Handler {
 	mux.Handle("GET "+protocol.MonitorResultsPath, s.auth.RequireAdmin(http.HandlerFunc(s.handleMonitorResults)))
 	mux.Handle("GET "+protocol.MonitorChecksPath, s.auth.RequireAdmin(http.HandlerFunc(s.handleMonitorChecks)))
 	mux.Handle("GET "+protocol.MonitorSummaryPath, s.auth.RequireAdmin(http.HandlerFunc(s.handleMonitorSummary)))
+
+	// Notification test (admin; sending is a mutation, so CSRF is required).
+	mux.Handle("POST "+protocol.AlertTestPath, s.auth.RequireAdmin(s.auth.RequireCSRF(http.HandlerFunc(s.handleTestNotification))))
 
 	return mux
 }

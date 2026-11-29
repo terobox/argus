@@ -9,6 +9,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/terobox/argus/server/alert"
 	"github.com/terobox/argus/server/storage"
 )
 
@@ -23,6 +24,10 @@ type Config struct {
 	FailureThreshold int
 	MaxConcurrency   int
 	Retention        time.Duration
+	// While a monitor stays down, reminders grow from NotifyCooldown up to
+	// NotifyCooldownMax; recovery is always notified immediately.
+	NotifyCooldown    time.Duration
+	NotifyCooldownMax time.Duration
 }
 
 func (c Config) sanitized() Config {
@@ -40,6 +45,15 @@ func (c Config) sanitized() Config {
 	}
 	if c.Retention <= 0 {
 		c.Retention = 30 * 24 * time.Hour
+	}
+	if c.NotifyCooldown <= 0 {
+		c.NotifyCooldown = time.Hour
+	}
+	if c.NotifyCooldownMax < c.NotifyCooldown {
+		c.NotifyCooldownMax = 6 * time.Hour
+		if c.NotifyCooldownMax < c.NotifyCooldown {
+			c.NotifyCooldownMax = c.NotifyCooldown
+		}
 	}
 	return c
 }
@@ -80,13 +94,27 @@ type Runner struct {
 
 	reloadCh chan struct{}
 
-	mu       sync.Mutex
-	monitors map[int64]storage.Monitor
-	nextDue  map[int64]time.Time
-	running  map[int64]bool
-	locks    map[int64]*sync.Mutex
+	mu          sync.Mutex
+	monitors    map[int64]storage.Monitor
+	nextDue     map[int64]time.Time
+	running     map[int64]bool
+	locks       map[int64]*sync.Mutex
+	notifyState map[int64]*monitorNotifyState
+
+	// now is injectable for deterministic reminder tests; production uses
+	// time.Now.
+	now func() time.Time
 
 	wg sync.WaitGroup
+}
+
+// monitorNotifyState tracks the reminder backoff for one monitor while it is
+// down. It is intentionally in-memory: a restart re-derives the anchor from the
+// persisted down_since time, which sends at most one catch-up reminder and never
+// resets the episode.
+type monitorNotifyState struct {
+	lastSent  int64
+	reminders int
 }
 
 // NewRunner returns a Runner. prober, store and logger must be non-nil; notify
@@ -96,17 +124,19 @@ func NewRunner(store *storage.Store, logger *slog.Logger, prober Prober, cfg Con
 		logger = slog.Default()
 	}
 	return &Runner{
-		store:    store,
-		logger:   logger,
-		prober:   prober,
-		cfg:      cfg.sanitized(),
-		notify:   notify,
-		publish:  publish,
-		reloadCh: make(chan struct{}, 1),
-		monitors: make(map[int64]storage.Monitor),
-		nextDue:  make(map[int64]time.Time),
-		running:  make(map[int64]bool),
-		locks:    make(map[int64]*sync.Mutex),
+		store:       store,
+		logger:      logger,
+		prober:      prober,
+		cfg:         cfg.sanitized(),
+		notify:      notify,
+		publish:     publish,
+		reloadCh:    make(chan struct{}, 1),
+		monitors:    make(map[int64]storage.Monitor),
+		nextDue:     make(map[int64]time.Time),
+		running:     make(map[int64]bool),
+		locks:       make(map[int64]*sync.Mutex),
+		notifyState: make(map[int64]*monitorNotifyState),
+		now:         time.Now,
 	}
 }
 
@@ -212,6 +242,12 @@ func (r *Runner) loadMonitors(ctx context.Context) {
 	}
 	r.monitors = next
 	r.nextDue = due
+	// Drop reminder state for monitors that were deleted while the server ran.
+	for id := range r.notifyState {
+		if _, ok := next[id]; !ok {
+			delete(r.notifyState, id)
+		}
+	}
 }
 
 func (r *Runner) schedule(ctx context.Context, now time.Time) {
@@ -278,7 +314,7 @@ func (r *Runner) finish(id int64) {
 // place that publishes monitor SSE events and sends notifications, shared by the
 // scheduler and CheckNow.
 func (r *Runner) record(ctx context.Context, m storage.Monitor, res Result) storage.MonitorTransition {
-	ts := time.Now().Unix()
+	ts := r.now().Unix()
 	tr, err := r.store.RecordMonitorResult(ctx, resultFrom(m.ID, ts, res), r.cfg.FailureThreshold)
 	if err != nil {
 		r.logger.Error("monitor: record result", "monitor_id", m.ID, "err", err)
@@ -288,7 +324,7 @@ func (r *Runner) record(ctx context.Context, m storage.Monitor, res Result) stor
 		return tr
 	}
 	r.publishEvent(m, ts, res, tr)
-	r.notifyTransition(m, res, tr)
+	r.notifyTransition(m, res, tr, ts)
 	return tr
 }
 
@@ -326,33 +362,101 @@ func (r *Runner) publishEvent(m storage.Monitor, ts int64, res Result, tr storag
 	r.publish(payload)
 }
 
-func (r *Runner) notifyTransition(m storage.Monitor, res Result, tr storage.MonitorTransition) {
+// notifyTransition sends the down/recovery notification and, while the monitor
+// stays down, a reminder on an exponential backoff schedule. A restart anchors
+// the schedule at the persisted down_since time, so it can send at most one
+// catch-up reminder instead of starting a fresh burst.
+func (r *Runner) notifyTransition(m storage.Monitor, res Result, tr storage.MonitorTransition, ts int64) {
 	if r.notify == nil {
 		return
 	}
-	var (
-		title    string
-		message  string
-		priority int
-	)
 	switch {
 	case tr.Started:
-		priority = 4 // high
-		title = fmt.Sprintf("%s is DOWN", m.Name)
-		message = fmt.Sprintf("%s failed %d probes in a row: %s", targetLabel(m), tr.FailStreak, res.Err)
+		r.setNotifyState(m.ID, monitorNotifyState{lastSent: ts})
+		r.send(m, fmt.Sprintf("%s is DOWN", m.Name),
+			fmt.Sprintf("%s failed %d probes in a row: %s", targetLabel(m), tr.FailStreak, res.Err),
+			alert.PriorityHigh)
 	case tr.Recovered:
-		priority = 3 // normal
-		title = fmt.Sprintf("%s is UP", m.Name)
-		message = fmt.Sprintf("%s is reachable again.", targetLabel(m))
-	default:
+		r.clearNotifyState(m.ID)
+		r.send(m, fmt.Sprintf("%s is UP", m.Name),
+			fmt.Sprintf("%s is reachable again.", targetLabel(m)),
+			alert.PriorityNormal)
+	case tr.Down:
+		r.maybeRemind(m, res, tr, ts)
+	}
+}
+
+// maybeRemind sends a "still down" notification when the backoff delay since
+// the previous notification has elapsed. Every result updates the schedule, but
+// reminders stop growing at NotifyCooldownMax and reset on recovery.
+func (r *Runner) maybeRemind(m storage.Monitor, res Result, tr storage.MonitorTransition, ts int64) {
+	backoff := alert.Backoff{Base: r.cfg.NotifyCooldown, Max: r.cfg.NotifyCooldownMax}.Sanitized()
+	if backoff.Base <= 0 {
 		return
 	}
 
+	r.mu.Lock()
+	st, ok := r.notifyState[m.ID]
+	if !ok {
+		// First probe after a restart while still down: pretend the transition
+		// notification happened at down_since, so the schedule continues rather
+		// than restarting from zero.
+		anchor := tr.DownSince
+		if anchor <= 0 || anchor > ts {
+			anchor = ts
+		}
+		st = &monitorNotifyState{lastSent: anchor}
+		r.notifyState[m.ID] = st
+	}
+	due := st.lastSent + int64(backoff.Delay(st.reminders)/time.Second)
+	if ts < due {
+		r.mu.Unlock()
+		return
+	}
+	st.lastSent = ts
+	st.reminders++
+	r.mu.Unlock()
+
+	detail := targetLabel(m) + " is still unreachable"
+	if tr.DownSince > 0 && ts > tr.DownSince {
+		detail += " after " + humanDuration(time.Duration(ts-tr.DownSince)*time.Second)
+	}
+	if res.Err != "" {
+		detail += ": " + res.Err
+	}
+	r.send(m, fmt.Sprintf("%s is STILL DOWN", m.Name), detail, alert.PriorityHigh)
+}
+
+func (r *Runner) setNotifyState(id int64, st monitorNotifyState) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.notifyState[id] = &st
+}
+
+func (r *Runner) clearNotifyState(id int64) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	delete(r.notifyState, id)
+}
+
+func (r *Runner) send(m storage.Monitor, title, message string, priority int) {
 	nctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 	if err := r.notify.Notify(nctx, title, message, priority); err != nil {
 		r.logger.Warn("monitor: notify", "monitor_id", m.ID, "err", err)
 	}
+}
+
+// humanDuration renders a duration for notification text (for example "2h10m").
+func humanDuration(d time.Duration) string {
+	d = d.Round(time.Second)
+	if d < time.Minute {
+		return fmt.Sprintf("%ds", int(d.Seconds()))
+	}
+	if d < time.Hour {
+		return fmt.Sprintf("%dm%ds", int(d.Minutes()), int(d.Seconds())%60)
+	}
+	return fmt.Sprintf("%dh%dm", int(d.Hours()), int(d.Minutes())%60)
 }
 
 func (r *Runner) retain(ctx context.Context, now time.Time) {

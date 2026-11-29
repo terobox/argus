@@ -57,6 +57,12 @@ func (f *fakeNotifier) count() int {
 	return len(f.titles)
 }
 
+func (f *fakeNotifier) snapshot() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]string(nil), f.titles...)
+}
+
 func newTestStore(t *testing.T) *storage.Store {
 	t.Helper()
 	s, err := storage.Open(filepath.Join(t.TempDir(), "argus.db"))
@@ -194,6 +200,147 @@ func TestRunnerDefaultsAndTargetMapping(t *testing.T) {
 	noTimeout.TimeoutSeconds = 0
 	if got := targetFrom(noTimeout, 5*time.Second); got.Timeout != 5*time.Second {
 		t.Fatalf("fallback timeout = %v, want 5s", got.Timeout)
+	}
+}
+
+// TestRunnerReminderBackoff drives a monitor through one down episode and
+// verifies the reminder gaps double up to the configured cap, then reset after
+// recovery.
+func TestRunnerReminderBackoff(t *testing.T) {
+	ctx := context.Background()
+	store := newTestStore(t)
+	fail := Result{OK: false, Kind: KindTimeout, Err: "timed out"}
+	ok := Result{OK: true, LatencyMS: 3, HasLatency: true, StatusCode: 200, HasStatus: true}
+	prober := &fakeProber{results: []Result{
+		fail, fail, fail, fail, fail, fail, fail, // down + three reminders
+		ok,   // recovery
+		fail, // a new episode starts immediately
+	}}
+	notifier := &fakeNotifier{}
+	r := NewRunner(store, slog.New(slog.NewTextHandler(io.Discard, nil)), prober,
+		Config{
+			FailureThreshold:  1,
+			DefaultInterval:   time.Minute,
+			DefaultTimeout:    time.Second,
+			NotifyCooldown:    10 * time.Second,
+			NotifyCooldownMax: 30 * time.Second,
+		}, notifier, nil)
+
+	t0 := time.Unix(1_700_000_000, 0)
+	current := t0
+	r.now = func() time.Time { return current }
+
+	id, err := store.CreateMonitor(ctx, testMonitor("edge"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	check := func(at time.Time) {
+		t.Helper()
+		current = at
+		if _, _, err := r.CheckNow(ctx, id); err != nil {
+			t.Fatalf("check at %v: %v", at, err)
+		}
+	}
+
+	check(t0) // initial DOWN
+	if got := notifier.snapshot(); len(got) != 1 || got[0] != "edge is DOWN" {
+		t.Fatalf("after threshold: %v", got)
+	}
+
+	check(t0.Add(5 * time.Second)) // 5s < 10s
+	if n := notifier.count(); n != 1 {
+		t.Fatalf("before first reminder: %d notifications, want 1", n)
+	}
+
+	check(t0.Add(10 * time.Second)) // first reminder
+	if got := notifier.snapshot(); len(got) != 2 || got[1] != "edge is STILL DOWN" {
+		t.Fatalf("first reminder: %v", got)
+	}
+
+	check(t0.Add(25 * time.Second)) // 15s < 20s
+	if n := notifier.count(); n != 2 {
+		t.Fatalf("before the doubling gap: %d notifications, want 2", n)
+	}
+
+	check(t0.Add(30 * time.Second)) // second reminder
+	if n := notifier.count(); n != 3 {
+		t.Fatalf("second reminder: %d notifications, want 3", n)
+	}
+
+	check(t0.Add(59 * time.Second)) // 29s < 30s cap
+	if n := notifier.count(); n != 3 {
+		t.Fatalf("before the capped gap: %d notifications, want 3", n)
+	}
+
+	check(t0.Add(60 * time.Second)) // third reminder at the cap
+	if n := notifier.count(); n != 4 {
+		t.Fatalf("third reminder: %d notifications, want 4", n)
+	}
+
+	check(t0.Add(61 * time.Second)) // recovery
+	if got := notifier.snapshot(); len(got) != 5 || got[4] != "edge is UP" {
+		t.Fatalf("recovery: %v", got)
+	}
+
+	check(t0.Add(62 * time.Second)) // new episode: immediate alert again
+	if got := notifier.snapshot(); len(got) != 6 || got[5] != "edge is DOWN" {
+		t.Fatalf("second episode: %v", got)
+	}
+}
+
+// TestRunnerReminderAnchorsAtDownSince covers a restart while a monitor is
+// already down: the first check anchors the schedule at the persisted
+// down_since, so it neither spams nor restarts the doubling from zero.
+func TestRunnerReminderAnchorsAtDownSince(t *testing.T) {
+	ctx := context.Background()
+	store := newTestStore(t)
+	fail := Result{OK: false, Kind: KindTimeout, Err: "timed out"}
+	t0 := time.Unix(1_700_000_000, 0)
+
+	first := &fakeNotifier{}
+	r1 := NewRunner(store, slog.New(slog.NewTextHandler(io.Discard, nil)),
+		&fakeProber{results: []Result{fail}},
+		Config{FailureThreshold: 1, NotifyCooldown: 10 * time.Second, NotifyCooldownMax: 30 * time.Second},
+		first, nil)
+	r1.now = func() time.Time { return t0 }
+	id, err := store.CreateMonitor(ctx, testMonitor("edge"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := r1.CheckNow(ctx, id); err != nil {
+		t.Fatal(err)
+	}
+	if first.count() != 1 {
+		t.Fatalf("initial down: %d notifications, want 1", first.count())
+	}
+
+	// Restart 5s in: still inside the first 10s gap, so no reminder.
+	second := &fakeNotifier{}
+	r2 := NewRunner(store, slog.New(slog.NewTextHandler(io.Discard, nil)),
+		&fakeProber{results: []Result{fail}},
+		Config{FailureThreshold: 1, NotifyCooldown: 10 * time.Second, NotifyCooldownMax: 30 * time.Second},
+		second, nil)
+	r2.now = func() time.Time { return t0.Add(5 * time.Second) }
+	if _, _, err := r2.CheckNow(ctx, id); err != nil {
+		t.Fatal(err)
+	}
+	if second.count() != 0 {
+		t.Fatalf("restart before the gap: %d notifications, want 0", second.count())
+	}
+
+	// Another restart at 11s: the gap has elapsed relative to down_since, so one
+	// catch-up reminder is sent.
+	third := &fakeNotifier{}
+	r3 := NewRunner(store, slog.New(slog.NewTextHandler(io.Discard, nil)),
+		&fakeProber{results: []Result{fail}},
+		Config{FailureThreshold: 1, NotifyCooldown: 10 * time.Second, NotifyCooldownMax: 30 * time.Second},
+		third, nil)
+	r3.now = func() time.Time { return t0.Add(11 * time.Second) }
+	if _, _, err := r3.CheckNow(ctx, id); err != nil {
+		t.Fatal(err)
+	}
+	if got := third.snapshot(); len(got) != 1 || got[0] != "edge is STILL DOWN" {
+		t.Fatalf("catch-up reminder: %v", got)
 	}
 }
 

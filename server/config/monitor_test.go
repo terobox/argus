@@ -28,6 +28,12 @@ func TestMonitorDefaults(t *testing.T) {
 	if m.Notify {
 		t.Error("notify should be off by default")
 	}
+	if m.NotifyCooldown.D() != time.Hour {
+		t.Errorf("notify_cooldown = %v, want 1h", m.NotifyCooldown.D())
+	}
+	if m.NotifyCooldownMax.D() != 6*time.Hour {
+		t.Errorf("notify_cooldown_max = %v, want 6h", m.NotifyCooldownMax.D())
+	}
 	if err := m.Validate(); err != nil {
 		t.Fatalf("defaults must validate: %v", err)
 	}
@@ -47,6 +53,12 @@ func TestMonitorValidate(t *testing.T) {
 		{"threshold", func(m *MonitorConfig) { m.FailureThreshold = 0 }},
 		{"concurrency", func(m *MonitorConfig) { m.MaxConcurrency = 0 }},
 		{"retention", func(m *MonitorConfig) { m.Retention = 0 }},
+		{"zero notify cooldown", func(m *MonitorConfig) { m.NotifyCooldown = 0 }},
+		{"zero notify cooldown max", func(m *MonitorConfig) { m.NotifyCooldownMax = 0 }},
+		{"notify cooldown max below cooldown", func(m *MonitorConfig) {
+			m.NotifyCooldown = Duration(time.Hour)
+			m.NotifyCooldownMax = Duration(time.Minute)
+		}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -69,6 +81,8 @@ monitor:
   max_concurrency: 4
   retention: 168h
   notify: true
+  notify_cooldown: 10m
+  notify_cooldown_max: 2h
 `)
 	cfg, err := LoadServer(path)
 	if err != nil {
@@ -79,7 +93,9 @@ monitor:
 		cfg.Monitor.FailureThreshold != 5 ||
 		cfg.Monitor.MaxConcurrency != 4 ||
 		cfg.Monitor.Retention.D() != 168*time.Hour ||
-		!cfg.Monitor.Notify {
+		!cfg.Monitor.Notify ||
+		cfg.Monitor.NotifyCooldown.D() != 10*time.Minute ||
+		cfg.Monitor.NotifyCooldownMax.D() != 2*time.Hour {
 		t.Fatalf("monitor section not applied: %+v", cfg.Monitor)
 	}
 }

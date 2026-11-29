@@ -60,7 +60,7 @@ func (d *Dispatcher) Notify(ctx context.Context, title, message string, priority
 
 	resp, err := d.client.Do(req)
 	if err != nil {
-		return fmt.Errorf("alert: post webhook: %w", err)
+		return fmt.Errorf("alert: post webhook: %s", redactURL(err, d.url))
 	}
 	defer resp.Body.Close()
 	io.Copy(io.Discard, resp.Body)

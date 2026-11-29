@@ -121,13 +121,15 @@ CREATE TABLE IF NOT EXISTS sessions (
 
 // schemaAlertState stores the alert evaluator's per-(node, rule) firing state and
 // last-notified time, so a restart neither re-fires a reported transition nor
-// resets the cooldown.
+// resets the reminder backoff. reminders counts the reminders sent during the
+// current firing episode; existing databases gain the column via ensureColumn.
 const schemaAlertState = `
 CREATE TABLE IF NOT EXISTS alert_state (
     node_id       TEXT    NOT NULL,
     rule          TEXT    NOT NULL,
     firing        INTEGER NOT NULL,
     last_notified INTEGER NOT NULL,
+    reminders     INTEGER NOT NULL DEFAULT 0,
     PRIMARY KEY (node_id, rule)
 ) WITHOUT ROWID;
 `

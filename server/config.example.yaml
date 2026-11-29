@@ -27,16 +27,22 @@ session_ttl: 168h
 # 通过 HTTPS 提供服务时设为 true，登录 Cookie 才会带 Secure 标记。
 cookie_secure: false
 
-# 告警默认关闭。启用示例（去掉注释并填写 ntfy 地址）：
+# 告警默认关闭。启用示例（ntfy 与 Discord 至少填一个，可同时启用）：
 # alert:
 #   enabled: true
+#   # ntfy 地址，可选；与 discord_webhook_url 可同时使用。
 #   webhook_url: "https://ntfy.sh/your-topic"
+#   # Discord 频道 Webhook，可选。频道设置 → 集成 → Webhook 里创建并复制 URL。
+#   discord_webhook_url: "https://discord.com/api/webhooks/ID/TOKEN"
 #   offline_after: 1m
 #   sustain: 5m
 #   cpu_threshold: 90
 #   mem_threshold: 90
 #   disk_threshold: 90
+#   # 持续告警时的提醒节奏：首次立即发送，之后按 cooldown、2*cooldown、
+#   # 4*cooldown… 递增，最长不超过 cooldown_max。恢复通知始终立即发送。
 #   cooldown: 1h
+#   cooldown_max: 6h
 
 # 外部可用性探测（IP / 域名监控）。监控条目本身在网页“监控”页里管理，这里只配置
 # 调度器的默认值与上限。整段省略即使用下面的默认值。
@@ -55,5 +61,11 @@ monitor:
   max_concurrency: 8
   # 结果与事件保留时长；到期后自动清理。
   retention: 720h
-  # 复用上面 alert.webhook_url 的 ntfy 地址发送宕机/恢复通知。
+  # 复用上面 alert 里配置的通知渠道（ntfy / Discord）发送宕机与恢复通知；
+  # 需要 alert.enabled: true 且至少配置一个渠道，否则监控照常记录但不发消息。
   notify: false
+  # 持续宕机时的提醒节奏：首次立即发送，之后按 notify_cooldown、
+  # 2*notify_cooldown、4*notify_cooldown… 递增，最长不超过 notify_cooldown_max。
+  # 恢复通知始终立即发送。
+  notify_cooldown: 1h
+  notify_cooldown_max: 6h

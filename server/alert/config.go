@@ -1,6 +1,7 @@
 // Package alert evaluates node health against configured rules and dispatches
-// notifications (ntfy webhooks) on transitions and, while a rule stays firing,
-// at most once per cooldown. The on-disk YAML form of the configuration lives in
+// notifications (ntfy and/or Discord webhooks) on transitions and, while a rule
+// stays firing, on an exponential backoff schedule (cooldown, 2*cooldown, ...,
+// capped at cooldown_max). The on-disk YAML form of the configuration lives in
 // pkg/config; cmd/server converts it into the plain runtime Config here, which
 // keeps this package testable without a config file.
 package alert
@@ -17,5 +18,6 @@ type Config struct {
 	CPUThreshold  float64       // percent
 	MemThreshold  float64       // percent
 	DiskThreshold float64       // percent
-	Cooldown      time.Duration // minimum gap between re-fires while firing
+	Cooldown      time.Duration // first reminder gap while a rule stays firing
+	CooldownMax   time.Duration // cap for the exponential reminder backoff
 }

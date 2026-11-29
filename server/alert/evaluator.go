@@ -192,26 +192,32 @@ func (e *Evaluator) evalThreshold(ctx context.Context, n storage.NodeSummary, no
 			host, n.NodeID, label, avg, e.cfg.Sustain, threshold))
 }
 
-// apply transitions a rule's firing state and, on a transition (or a cooldown
-// re-fire), persists it and queues a notification.
+// apply transitions a rule's firing state and, on a transition (or when the
+// exponential reminder backoff is due), persists it and queues a notification.
+// Reminders grow base, 2*base, 4*base, ... up to CooldownMax, so a long outage
+// stays visible without flooding the channel.
 func (e *Evaluator) apply(ctx context.Context, n storage.NodeSummary, rule string, firing bool, now int64, alertTitle, alertMsg string) {
 	key := stateKey(n.NodeID, rule)
+	backoff := Backoff{Base: e.cfg.Cooldown, Max: e.cfg.CooldownMax}.Sanitized()
 
 	e.mu.Lock()
 	st := e.state[key]
-	var kind string // "alert", "recover", or "" (no change)
+	var kind string // "alert", "reminder", "recover", or "" (no change)
 	if firing {
 		if !st.Firing {
 			st.Firing = true
 			st.LastNotified = now
+			st.Reminders = 0
 			kind = "alert"
-		} else if now-st.LastNotified >= int64(e.cfg.Cooldown/time.Second) {
+		} else if now-st.LastNotified >= int64(backoff.Delay(st.Reminders)/time.Second) {
 			st.LastNotified = now
-			kind = "alert"
+			st.Reminders++
+			kind = "reminder"
 		}
 	} else if st.Firing {
 		st.Firing = false
 		st.LastNotified = now
+		st.Reminders = 0
 		kind = "recover"
 	}
 	e.state[key] = st
@@ -222,9 +228,10 @@ func (e *Evaluator) apply(ctx context.Context, n storage.NodeSummary, rule strin
 	}
 
 	// Persist before notifying so a restart never re-fires a transition the
-	// previous run already reported.
+	// previous run already reported, and keeps the reminder backoff on track.
 	if err := e.store.SaveAlertState(ctx, storage.AlertState{
 		NodeID: n.NodeID, Rule: rule, Firing: st.Firing, LastNotified: st.LastNotified,
+		Reminders: st.Reminders,
 	}); err != nil {
 		e.logger.Warn("alert: persist state", "node_id", n.NodeID, "rule", rule, "err", err)
 	}
@@ -232,8 +239,11 @@ func (e *Evaluator) apply(ctx context.Context, n storage.NodeSummary, rule strin
 	host := hostOrID(n)
 	var title, msg string
 	var priority int
-	if kind == "alert" {
+	if kind == "alert" || kind == "reminder" {
 		title, msg, priority = alertTitle, alertMsg, PriorityHigh
+		if kind == "reminder" {
+			title += " (reminder)"
+		}
 	} else {
 		title = fmt.Sprintf("%s: %s recovered", host, ruleLabel(rule))
 		msg = fmt.Sprintf("%s (node %s) is back to normal.", host, n.NodeID)
@@ -258,7 +268,12 @@ func (e *Evaluator) enqueue(n notification) {
 func (e *Evaluator) dispatchLoop() {
 	defer e.wg.Done()
 	for n := range e.notifyCh {
-		if err := e.sender.Notify(context.Background(), n.title, n.message, n.priority); err != nil {
+		// Bound one delivery so a slow or rate-limited channel cannot stall the
+		// dispatch worker (and the queue behind it) indefinitely.
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		err := e.sender.Notify(ctx, n.title, n.message, n.priority)
+		cancel()
+		if err != nil {
 			e.logger.Error("alert: notify", "title", n.title, "err", err)
 		}
 	}

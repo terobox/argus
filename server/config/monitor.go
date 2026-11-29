@@ -16,19 +16,26 @@ type MonitorConfig struct {
 	MaxConcurrency   int      `yaml:"max_concurrency"`
 	Retention        Duration `yaml:"retention"`
 	Notify           bool     `yaml:"notify"`
+	// While a monitor stays down, reminders follow an exponential backoff:
+	// notify_cooldown, 2*notify_cooldown, ..., capped at
+	// notify_cooldown_max. Recovery is always notified immediately.
+	NotifyCooldown    Duration `yaml:"notify_cooldown"`
+	NotifyCooldownMax Duration `yaml:"notify_cooldown_max"`
 }
 
 // defaultMonitor returns the probe defaults applied when the config file omits
 // the monitor section.
 func defaultMonitor() MonitorConfig {
 	return MonitorConfig{
-		Enabled:          true,
-		DefaultInterval:  Duration(60 * time.Second),
-		DefaultTimeout:   Duration(5 * time.Second),
-		FailureThreshold: 3,
-		MaxConcurrency:   8,
-		Retention:        Duration(30 * 24 * time.Hour),
-		Notify:           false,
+		Enabled:           true,
+		DefaultInterval:   Duration(60 * time.Second),
+		DefaultTimeout:    Duration(5 * time.Second),
+		FailureThreshold:  3,
+		MaxConcurrency:    8,
+		Retention:         Duration(30 * 24 * time.Hour),
+		Notify:            false,
+		NotifyCooldown:    Duration(time.Hour),
+		NotifyCooldownMax: Duration(6 * time.Hour),
 	}
 }
 
@@ -51,6 +58,15 @@ func (m MonitorConfig) Validate() error {
 	}
 	if m.Retention.D() <= 0 {
 		return fmt.Errorf("monitor.retention must be > 0")
+	}
+	if m.NotifyCooldown.D() <= 0 {
+		return fmt.Errorf("monitor.notify_cooldown must be > 0")
+	}
+	if m.NotifyCooldownMax.D() <= 0 {
+		return fmt.Errorf("monitor.notify_cooldown_max must be > 0")
+	}
+	if m.NotifyCooldownMax.D() < m.NotifyCooldown.D() {
+		return fmt.Errorf("monitor.notify_cooldown_max must be >= monitor.notify_cooldown")
 	}
 	return nil
 }

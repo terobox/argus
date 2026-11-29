@@ -94,7 +94,11 @@ func runServer(configPath string) error {
 	}
 
 	authSvc := auth.New(store, slog.Default(), cfg.CookieSecure, cfg.SessionTTL.D())
-	srv := api.New(store, slog.Default(), authSvc, buildAlerts(store, cfg.Alert, slog.Default()))
+	// Build the channels once: the evaluator delivers alerts through them and the
+	// API exposes the same sender for the "send test notification" button.
+	sender := buildSender(cfg.Alert)
+	srv := api.New(store, slog.Default(), authSvc, buildAlerts(store, cfg.Alert, sender, slog.Default()))
+	srv.SetNotifier(sender)
 	hs := &http.Server{
 		Addr:              cfg.ListenAddr,
 		Handler:           srv.Handler(),
@@ -108,15 +112,17 @@ func runServer(configPath string) error {
 	// ingest path, and disabling them leaves the nodes dashboard untouched.
 	if cfg.Monitor.Enabled {
 		var notifier monitor.Notifier
-		if cfg.Monitor.Notify && cfg.Alert.Enabled {
-			notifier = alert.NewDispatcher(cfg.Alert.WebhookURL)
+		if cfg.Monitor.Notify && cfg.Alert.Enabled && sender != nil {
+			notifier = sender
 		}
 		runner := monitor.NewRunner(store, slog.Default(), monitor.NewProber(), monitor.Config{
-			DefaultInterval:  cfg.Monitor.DefaultInterval.D(),
-			DefaultTimeout:   cfg.Monitor.DefaultTimeout.D(),
-			FailureThreshold: cfg.Monitor.FailureThreshold,
-			MaxConcurrency:   cfg.Monitor.MaxConcurrency,
-			Retention:        cfg.Monitor.Retention.D(),
+			DefaultInterval:   cfg.Monitor.DefaultInterval.D(),
+			DefaultTimeout:    cfg.Monitor.DefaultTimeout.D(),
+			FailureThreshold:  cfg.Monitor.FailureThreshold,
+			MaxConcurrency:    cfg.Monitor.MaxConcurrency,
+			Retention:         cfg.Monitor.Retention.D(),
+			NotifyCooldown:    cfg.Monitor.NotifyCooldown.D(),
+			NotifyCooldownMax: cfg.Monitor.NotifyCooldownMax.D(),
 		}, notifier, srv.PublishMonitor)
 		srv.SetMonitors(runner)
 		go runner.Run(ctx)
@@ -148,13 +154,13 @@ func runServer(configPath string) error {
 }
 
 // buildAlerts returns an alert evaluator when alerting is enabled, or nil to
-// disable it. The runtime alert.Config is assembled from the on-disk form, whose
-// defaults have already been applied by LoadServer.
-func buildAlerts(store *storage.Store, ac config.AlertConfig, logger *slog.Logger) *alert.Evaluator {
-	if !ac.Enabled {
+// disable it. sender is built once by the caller from the same config, so the
+// evaluator and the test-notification route share one set of channels.
+func buildAlerts(store *storage.Store, ac config.AlertConfig, sender alert.Sender, logger *slog.Logger) *alert.Evaluator {
+	if !ac.Enabled || sender == nil {
 		return nil
 	}
-	return alert.NewEvaluator(store, alert.NewDispatcher(ac.WebhookURL), alert.Config{
+	return alert.NewEvaluator(store, sender, alert.Config{
 		Enabled:       true,
 		WebhookURL:    ac.WebhookURL,
 		OfflineAfter:  ac.OfflineAfter.D(),
@@ -163,5 +169,28 @@ func buildAlerts(store *storage.Store, ac config.AlertConfig, logger *slog.Logge
 		MemThreshold:  ac.MemThreshold,
 		DiskThreshold: ac.DiskThreshold,
 		Cooldown:      ac.Cooldown.D(),
+		CooldownMax:   ac.CooldownMax.D(),
 	}, logger)
+}
+
+// buildSender assembles the notification channels from the alert config. An
+// empty result means no channel is configured (valid only while alerting is
+// disabled; Validate rejects that combination when enabled). Multiple channels
+// fan out concurrently via alert.Multi.
+func buildSender(ac config.AlertConfig) alert.Sender {
+	var senders []alert.Sender
+	if ac.WebhookURL != "" {
+		senders = append(senders, alert.NewDispatcher(ac.WebhookURL))
+	}
+	if ac.DiscordWebhookURL != "" {
+		senders = append(senders, alert.NewDiscord(ac.DiscordWebhookURL))
+	}
+	switch len(senders) {
+	case 0:
+		return nil
+	case 1:
+		return senders[0]
+	default:
+		return alert.Multi(senders)
+	}
 }

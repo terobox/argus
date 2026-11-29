@@ -50,4 +50,9 @@ const (
 	MonitorResultsPath = "/api/v1/monitors/{id}/results"
 	MonitorChecksPath  = "/api/v1/monitors/{id}/checks"
 	MonitorSummaryPath = "/api/v1/monitors/{id}/summary"
+
+	// AlertTestPath sends a test message through every configured notification
+	// channel, so an operator can verify webhook settings without waiting for an
+	// incident.
+	AlertTestPath = "/api/v1/alerts/test"
 )

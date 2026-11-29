@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react"
 import type { FormEvent } from "react"
-import { Copy, Plus, Trash2 } from "lucide-react"
+import { Copy, Plus, Send, Trash2 } from "lucide-react"
 import { Button, buttonVariants } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
@@ -49,6 +49,11 @@ export function SettingsPage() {
   const [busy, setBusy] = useState(false)
   const [copied, setCopied] = useState(false)
   const [copiedCmd, setCopiedCmd] = useState(false)
+  const [testing, setTesting] = useState(false)
+  const [testResult, setTestResult] = useState<{
+    ok: boolean
+    message: string
+  } | null>(null)
 
   const refresh = () => {
     api
@@ -147,6 +152,32 @@ export function SettingsPage() {
       setTimeout(() => setCopiedCmd(false), 2000)
     } catch {
       // clipboard may be unavailable; the user can select the text
+    }
+  }
+
+  // sendTest verifies the configured webhook channels without waiting for a
+  // real incident. The server fans the message out to ntfy and Discord; an
+  // error body explains which part failed.
+  const sendTest = async () => {
+    setTesting(true)
+    setTestResult(null)
+    try {
+      await api.testNotification()
+      setTestResult({
+        ok: true,
+        message:
+          "Test notification sent. Check the ntfy topic and/or Discord channel configured in server.yaml.",
+      })
+    } catch (err) {
+      setTestResult({
+        ok: false,
+        message:
+          err instanceof Error
+            ? err.message
+            : "Could not send the test notification",
+      })
+    } finally {
+      setTesting(false)
     }
   }
 
@@ -302,6 +333,39 @@ export function SettingsPage() {
                 </tbody>
               </table>
             </div>
+          )}
+        </CardContent>
+      </Card>
+
+      <Card>
+        <CardHeader>
+          <CardTitle>Notifications</CardTitle>
+          <CardDescription>
+            Send a test message through the channels configured in server.yaml
+            (alert.webhook_url and/or alert.discord_webhook_url).
+          </CardDescription>
+        </CardHeader>
+        <CardContent className="flex flex-col gap-3">
+          <div>
+            <Button
+              type="button"
+              variant="outline"
+              onClick={sendTest}
+              disabled={testing}
+            >
+              <Send />
+              {testing ? "Sending…" : "Send test notification"}
+            </Button>
+          </div>
+          {testResult && (
+            <p
+              role="status"
+              className={`text-xs ${
+                testResult.ok ? "text-muted-foreground" : "text-destructive"
+              }`}
+            >
+              {testResult.message}
+            </p>
           )}
         </CardContent>
       </Card>

@@ -283,4 +283,98 @@ func TestCooldownRefire(t *testing.T) {
 	if len(got) != 2 || got[1].priority != PriorityHigh {
 		t.Fatalf("cooldown re-fire = %+v", got)
 	}
+	if got[1].title != "n1: offline (reminder)" {
+		t.Fatalf("reminder title = %q", got[1].title)
+	}
+}
+
+// TestReminderExponentialBackoff verifies the reminder gaps double up to the
+// configured cap while the rule keeps firing.
+func TestReminderExponentialBackoff(t *testing.T) {
+	store := newTestStore(t)
+	base := time.Unix(1_700_000_000, 0)
+	if err := store.UpsertNode(context.Background(), storage.Node{
+		NodeID: "n1", TokenHash: storage.HashToken("x"), FirstSeen: base.Unix() - 3600, LastSeen: base.Unix() - 120,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	sender := &recordingSender{}
+	ev := newTestEvaluator(t, store, sender, Config{
+		OfflineAfter: time.Minute, Cooldown: 30 * time.Second, CooldownMax: 90 * time.Second,
+	})
+	current := base
+	ev.now = func() time.Time { return current }
+
+	evaluate := func(at time.Time) {
+		t.Helper()
+		current = at
+		ev.Evaluate(context.Background())
+	}
+
+	evaluate(base) // initial alert
+	waitNotifications(t, sender, 1)
+
+	evaluate(base.Add(30 * time.Second)) // first reminder
+	waitNotifications(t, sender, 2)
+
+	evaluate(base.Add(59 * time.Second)) // 29s < 60s, still inside the second gap
+	time.Sleep(20 * time.Millisecond)
+	if n := len(sender.notifications()); n != 2 {
+		t.Fatalf("before the doubling gap: %d notifications, want 2", n)
+	}
+
+	evaluate(base.Add(90 * time.Second)) // 60s after the first reminder
+	waitNotifications(t, sender, 3)
+
+	evaluate(base.Add(179 * time.Second)) // 89s < 90s cap
+	time.Sleep(20 * time.Millisecond)
+	if n := len(sender.notifications()); n != 3 {
+		t.Fatalf("before the capped gap: %d notifications, want 3", n)
+	}
+
+	evaluate(base.Add(180 * time.Second)) // 90s cap reached
+	waitNotifications(t, sender, 4)
+
+	got := sender.notifications()
+	if got[3].title != "n1: offline (reminder)" || got[3].priority != PriorityHigh {
+		t.Fatalf("fourth notification = %+v", got[3])
+	}
+}
+
+// TestReminderBackoffSurvivesRestart proves the reminder counter is persisted:
+// a new evaluator continues the doubled schedule instead of restarting it.
+func TestReminderBackoffSurvivesRestart(t *testing.T) {
+	store := newTestStore(t)
+	base := time.Unix(1_700_000_000, 0)
+	if err := store.UpsertNode(context.Background(), storage.Node{
+		NodeID: "n1", TokenHash: storage.HashToken("x"), FirstSeen: base.Unix() - 3600, LastSeen: base.Unix() - 120,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	cfg := Config{OfflineAfter: time.Minute, Cooldown: 30 * time.Second, CooldownMax: 90 * time.Second}
+	first := &recordingSender{}
+	ev1 := newTestEvaluator(t, store, first, cfg)
+	ev1.now = func() time.Time { return base }
+	ev1.Evaluate(context.Background()) // alert
+	waitNotifications(t, first, 1)
+	ev1.now = func() time.Time { return base.Add(31 * time.Second) }
+	ev1.Evaluate(context.Background()) // first reminder, reminders = 1
+	waitNotifications(t, first, 2)
+
+	// At +62s the next reminder is due at +91s (31s + 60s). An evaluator that
+	// lost the counter would instead use a 30s gap and fire now.
+	second := &recordingSender{}
+	ev2 := newTestEvaluator(t, store, second, cfg)
+	ev2.now = func() time.Time { return base.Add(62 * time.Second) }
+	ev2.Evaluate(context.Background())
+	time.Sleep(20 * time.Millisecond)
+	if n := len(second.notifications()); n != 0 {
+		t.Fatalf("restart reset the backoff: %d notifications, want 0", n)
+	}
+
+	ev2.now = func() time.Time { return base.Add(91 * time.Second) }
+	ev2.Evaluate(context.Background())
+	waitNotifications(t, second, 1)
 }

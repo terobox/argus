@@ -84,6 +84,8 @@ monitor:
   max_concurrency: 8
   retention: 720h
   notify: false
+  notify_cooldown: 1h
+  notify_cooldown_max: 6h
 ```
 
 Setting `enabled: false` stops all probing. The CRUD routes still work and
@@ -93,10 +95,20 @@ pausing the scheduler.
 ## Notifications
 
 When `monitor.notify: true` **and** `alert.enabled: true`, down/recovery
-notifications are sent through the existing alert dispatcher (the ntfy webhook
-at `alert.webhook_url`). Down is high priority; recovery is normal priority. If
-alerting is disabled, monitor notifications are silent — the monitor rows and
-history are unaffected.
+notifications go to every channel configured under `alert` (ntfy at
+`alert.webhook_url` and/or Discord at `alert.discord_webhook_url`). The first
+failure past the threshold is sent immediately at high priority; recovery is
+always sent immediately at normal priority.
+
+While a monitor stays down, reminders use an exponential backoff rooted at
+`monitor.notify_cooldown` and capped at `monitor.notify_cooldown_max`: after the
+initial alert, reminders go out at 1h, 2h, 4h, 6h, 6h, ... with the defaults.
+The reminder counter is anchored at the incident start, so a server restart
+continues the schedule instead of starting a burst. If alerting is disabled,
+monitor notifications are silent — the monitor rows and history are unaffected.
+
+See [notifications](notifications.md) for the complete trigger table and
+delivery policy.
 
 ## ICMP permissions
 

@@ -358,4 +358,8 @@ export const api = {
     request<MonitorSummary>(
       `/api/v1/monitors/${id}/summary?from=${from}&to=${to}`
     ),
+
+  // Notifications.
+  testNotification: () =>
+    request<{ sent: boolean }>("/api/v1/alerts/test", { method: "POST" }),
 }
