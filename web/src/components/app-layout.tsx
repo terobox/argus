@@ -1,5 +1,12 @@
 import { NavLink, Outlet, useNavigate } from "react-router-dom"
-import { LayoutDashboard, LogOut, Moon, Settings, Sun } from "lucide-react"
+import {
+  Activity,
+  LayoutDashboard,
+  LogOut,
+  Moon,
+  Settings,
+  Sun,
+} from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { useAuth } from "@/lib/auth"
 import { useTheme } from "@/components/theme-provider"
@@ -80,6 +87,20 @@ export function AppLayout() {
             <LayoutDashboard className="size-4" />
           </NavLink>
           <NavLink
+            to="/monitors"
+            aria-label="Monitors"
+            className={({ isActive }) =>
+              cn(
+                "inline-flex size-8 items-center justify-center transition-colors",
+                isActive
+                  ? "bg-sidebar-accent text-sidebar-accent-foreground"
+                  : "hover:bg-sidebar-accent/60"
+              )
+            }
+          >
+            <Activity className="size-4" />
+          </NavLink>
+          <NavLink
             to="/settings"
             aria-label="Settings"
             className={({ isActive }) =>
@@ -122,6 +143,10 @@ export function AppLayout() {
           <NavLink to="/" end className={navCls}>
             <LayoutDashboard className="size-4" />
             Overview
+          </NavLink>
+          <NavLink to="/monitors" className={navCls}>
+            <Activity className="size-4" />
+            Monitors
           </NavLink>
           <NavLink to="/settings" className={navCls}>
             <Settings className="size-4" />

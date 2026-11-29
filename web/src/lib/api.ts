@@ -17,10 +17,12 @@ export class UnauthorizedError extends Error {
 
 export class ApiError extends Error {
   status: number
-  constructor(status: number) {
-    super(`request failed (${status})`)
+  detail?: string
+  constructor(status: number, detail?: string) {
+    super(detail || `request failed (${status})`)
     this.name = "ApiError"
     this.status = status
+    this.detail = detail
   }
 }
 
@@ -118,6 +120,107 @@ export interface CreateNodeResponse {
   token: string
 }
 
+// --- Availability monitors (mirror server/api/monitors.go). ---
+
+export type MonitorKind = "icmp" | "http" | "tcp"
+
+export interface Monitor {
+  id: number
+  name: string
+  kind: MonitorKind
+  target: string
+  port: number
+  scheme: string
+  path: string
+  expected_status: number
+  insecure_tls: boolean
+  interval_seconds: number
+  timeout_seconds: number
+  enabled: boolean
+  tags: string[]
+  last_checked: number
+  last_ok: boolean
+  last_latency_ms?: number
+  last_status_code?: number
+  last_error_kind?: string
+  last_error?: string
+  fail_streak: number
+  down: boolean
+  down_since?: number
+  created_at: number
+  updated_at: number
+}
+
+// MonitorInput is the create/update body. PATCH replaces the whole monitor.
+export interface MonitorInput {
+  name: string
+  kind: MonitorKind
+  target: string
+  port?: number
+  scheme?: string
+  path?: string
+  expected_status?: number
+  insecure_tls?: boolean
+  interval_seconds?: number
+  timeout_seconds?: number
+  enabled?: boolean
+  tags?: string[]
+}
+
+export interface MonitorCheck {
+  monitor: Monitor
+  ok: boolean
+  ts: number
+  latency_ms?: number
+  status_code?: number
+  error_kind?: string
+  error?: string
+}
+
+export interface MonitorPoint {
+  ts: number
+  count: number
+  ok_count: number
+  ok_ratio: number
+  avg_latency_ms?: number
+  max_latency_ms?: number
+}
+
+export interface MonitorResults {
+  from: number
+  to: number
+  bucket_seconds: number
+  points: MonitorPoint[]
+}
+
+export interface MonitorIncident {
+  started_at: number
+  ended_at?: number
+  error_kind?: string
+  error?: string
+}
+
+export interface MonitorSummary {
+  from: number
+  to: number
+  total: number
+  ok: number
+  has_data: boolean
+  uptime_percent: number
+  avg_latency_ms?: number
+  p95_latency_ms?: number
+  incidents: MonitorIncident[]
+}
+
+export interface MonitorCheckRow {
+  ts: number
+  ok: boolean
+  latency_ms?: number
+  status_code?: number
+  error_kind?: string
+  error?: string
+}
+
 // refreshCsrf fetches a fresh CSRF token from /me. Deduplicates concurrent
 // calls so only one round-trip is in flight at a time.
 let _csrfRefresh: Promise<void> | null = null
@@ -140,7 +243,7 @@ async function refreshCsrf(): Promise<void> {
 async function request<T>(
   path: string,
   init: { method?: string; body?: unknown } = {},
-  _retry = true,
+  _retry = true
 ): Promise<T> {
   const method = init.method ?? "GET"
   const headers: Record<string, string> = {}
@@ -171,9 +274,24 @@ async function request<T>(
     return request(path, init, false)
   }
 
-  const data: unknown = await res.json().catch(() => undefined)
-  if (!res.ok) throw new ApiError(res.status)
-  return data as T
+  const data = await res.text()
+  let parsed: unknown
+  if (data) {
+    try {
+      parsed = JSON.parse(data)
+    } catch {
+      parsed = undefined
+    }
+  }
+  if (!res.ok) {
+    // The server's error bodies are plain text and often explain exactly which
+    // field is invalid, so surface them instead of a bare status code.
+    throw new ApiError(
+      res.status,
+      parsed ? undefined : data.trim() || undefined
+    )
+  }
+  return parsed as T
 }
 
 export const api = {
@@ -204,7 +322,7 @@ export const api = {
   rotateNodeToken: (nodeId: string) =>
     request<CreateNodeResponse>(
       `/api/v1/nodes/${encodeURIComponent(nodeId)}/token`,
-      { method: "POST" },
+      { method: "POST" }
     ),
   deleteNode: (nodeId: string) =>
     request<void>("/api/v1/nodes", {
@@ -213,6 +331,31 @@ export const api = {
     }),
   series: (id: string, from: number, to: number) =>
     request<SeriesResponse>(
-      `/api/v1/nodes/${encodeURIComponent(id)}/series?from=${from}&to=${to}`,
+      `/api/v1/nodes/${encodeURIComponent(id)}/series?from=${from}&to=${to}`
+    ),
+
+  // Availability monitors.
+  listMonitors: () => request<Monitor[]>("/api/v1/monitors"),
+  getMonitor: (id: number) => request<Monitor>(`/api/v1/monitors/${id}`),
+  createMonitor: (input: MonitorInput) =>
+    request<Monitor>("/api/v1/monitors", { method: "POST", body: input }),
+  updateMonitor: (id: number, input: MonitorInput) =>
+    request<Monitor>(`/api/v1/monitors/${id}`, {
+      method: "PATCH",
+      body: input,
+    }),
+  deleteMonitor: (id: number) =>
+    request<void>(`/api/v1/monitors/${id}`, { method: "DELETE" }),
+  checkMonitor: (id: number) =>
+    request<MonitorCheck>(`/api/v1/monitors/${id}/check`, { method: "POST" }),
+  monitorResults: (id: number, from: number, to: number) =>
+    request<MonitorResults>(
+      `/api/v1/monitors/${id}/results?from=${from}&to=${to}`
+    ),
+  monitorChecks: (id: number, limit = 50) =>
+    request<MonitorCheckRow[]>(`/api/v1/monitors/${id}/checks?limit=${limit}`),
+  monitorSummary: (id: number, from: number, to: number) =>
+    request<MonitorSummary>(
+      `/api/v1/monitors/${id}/summary?from=${from}&to=${to}`
     ),
 }

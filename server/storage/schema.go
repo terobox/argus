@@ -18,6 +18,11 @@ var migrations = []string{
 	schemaSessions,
 	schemaNodeInfo,
 	schemaAlertState,
+	schemaMonitors,
+	schemaMonitorResults,
+	indexMonitorResultsTS,
+	schemaMonitorIncidents,
+	indexMonitorIncidentsMonitor,
 }
 
 // schemaNodes stores the registered agents and their hashed tokens. The
@@ -144,4 +149,77 @@ CREATE TABLE IF NOT EXISTS node_info (
     agent_ver  TEXT    NOT NULL,
     updated_at INTEGER NOT NULL
 );
+`
+
+// schemaMonitors stores the external probes (IP/domain availability checks)
+// configured from the dashboard. The last_* columns are a denormalised cache of
+// the newest result so the list view needs no per-monitor history query; the
+// runner rewrites them atomically with each result (see RecordMonitorResult).
+const schemaMonitors = `
+CREATE TABLE IF NOT EXISTS monitors (
+    id               INTEGER PRIMARY KEY AUTOINCREMENT,
+    name             TEXT    NOT NULL,
+    kind             TEXT    NOT NULL,
+    target           TEXT    NOT NULL,
+    port             INTEGER NOT NULL DEFAULT 0,
+    scheme           TEXT    NOT NULL DEFAULT 'https',
+    path             TEXT    NOT NULL DEFAULT '/',
+    expected_status  INTEGER NOT NULL DEFAULT 200,
+    insecure_tls     INTEGER NOT NULL DEFAULT 0,
+    interval_seconds INTEGER NOT NULL DEFAULT 60,
+    timeout_seconds  INTEGER NOT NULL DEFAULT 5,
+    enabled          INTEGER NOT NULL DEFAULT 1,
+    tags             TEXT    NOT NULL DEFAULT '',
+    last_checked     INTEGER NOT NULL DEFAULT 0,
+    last_ok          INTEGER NOT NULL DEFAULT 0,
+    last_latency_ms  INTEGER,
+    last_status_code INTEGER,
+    last_error_kind  TEXT    NOT NULL DEFAULT '',
+    last_error       TEXT    NOT NULL DEFAULT '',
+    fail_streak      INTEGER NOT NULL DEFAULT 0,
+    down             INTEGER NOT NULL DEFAULT 0,
+    down_since       INTEGER NOT NULL DEFAULT 0,
+    created_at       INTEGER NOT NULL,
+    updated_at       INTEGER NOT NULL
+);
+`
+
+// schemaMonitorResults stores one row per probe. Retention (server/monitor)
+// deletes rows older than the configured window; the (monitor_id, ts) primary
+// key is the clustered index used by every history query.
+const schemaMonitorResults = `
+CREATE TABLE IF NOT EXISTS monitor_results (
+    monitor_id  INTEGER NOT NULL,
+    ts          INTEGER NOT NULL,
+    ok          INTEGER NOT NULL,
+    latency_ms  INTEGER,
+    status_code INTEGER,
+    error_kind  TEXT    NOT NULL DEFAULT '',
+    error       TEXT    NOT NULL DEFAULT '',
+    PRIMARY KEY (monitor_id, ts)
+) WITHOUT ROWID;
+`
+
+// indexMonitorResultsTS keeps the periodic "delete results older than X" sweep
+// from scanning the whole table.
+const indexMonitorResultsTS = `
+CREATE INDEX IF NOT EXISTS idx_monitor_results_ts ON monitor_results(ts);
+`
+
+// schemaMonitorIncidents records thresholded availability incidents (one row per
+// down period) so the detail view can list outages without re-deriving them, and
+// so a recovery after a restart closes the right interval.
+const schemaMonitorIncidents = `
+CREATE TABLE IF NOT EXISTS monitor_incidents (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    monitor_id  INTEGER NOT NULL,
+    started_at  INTEGER NOT NULL,
+    ended_at    INTEGER,
+    error_kind  TEXT    NOT NULL DEFAULT '',
+    error       TEXT    NOT NULL DEFAULT ''
+);
+`
+
+const indexMonitorIncidentsMonitor = `
+CREATE INDEX IF NOT EXISTS idx_monitor_incidents_monitor ON monitor_incidents(monitor_id, started_at);
 `

@@ -41,4 +41,13 @@ const (
 	// SeriesPath is the mux pattern for a node's metric series; {node_id} is a
 	// path value.
 	SeriesPath = "/api/v1/nodes/{node_id}/series"
+
+	// Monitor endpoints manage external availability probes (IP/domain checks).
+	// MonitorsPath lists and creates; the {id} patterns target one monitor.
+	MonitorsPath       = "/api/v1/monitors"
+	MonitorDetailPath  = "/api/v1/monitors/{id}"
+	MonitorCheckPath   = "/api/v1/monitors/{id}/check"
+	MonitorResultsPath = "/api/v1/monitors/{id}/results"
+	MonitorChecksPath  = "/api/v1/monitors/{id}/checks"
+	MonitorSummaryPath = "/api/v1/monitors/{id}/summary"
 )

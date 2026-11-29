@@ -37,3 +37,23 @@ cookie_secure: false
 #   mem_threshold: 90
 #   disk_threshold: 90
 #   cooldown: 1h
+
+# 外部可用性探测（IP / 域名监控）。监控条目本身在网页“监控”页里管理，这里只配置
+# 调度器的默认值与上限。整段省略即使用下面的默认值。
+#
+# ICMP 检查（ping）需要原始套接字权限：systemd 单元已加
+# AmbientCapabilities=CAP_NET_RAW。如果不用 ICMP，可以删掉这一行；没有权限时
+# ICMP 条目会显示 “permission denied”，改用 TCP/HTTP 检查即可。
+monitor:
+  enabled: true
+  # 新建监控条目时，表单里留空则使用这两个默认值。
+  default_interval: 60s
+  default_timeout: 5s
+  # 连续失败多少次才判定为“不可用”（避免一次抖动就告警）。
+  failure_threshold: 3
+  # 同时进行的探测数上限。
+  max_concurrency: 8
+  # 结果与事件保留时长；到期后自动清理。
+  retention: 720h
+  # 复用上面 alert.webhook_url 的 ntfy 地址发送宕机/恢复通知。
+  notify: false

@@ -15,17 +15,19 @@ import (
 	"github.com/terobox/argus/pkg/protocol"
 	"github.com/terobox/argus/server/alert"
 	"github.com/terobox/argus/server/auth"
+	"github.com/terobox/argus/server/monitor"
 	"github.com/terobox/argus/server/storage"
 )
 
 // Server serves the argus HTTP API.
 type Server struct {
-	store  *storage.Store
-	auth   *auth.Auth
-	alerts *alert.Evaluator
-	hub    *hub
-	latest *latestStore
-	logger *slog.Logger
+	store    *storage.Store
+	auth     *auth.Auth
+	alerts   *alert.Evaluator
+	hub      *hub
+	latest   *latestStore
+	logger   *slog.Logger
+	monitors *monitor.Runner
 }
 
 // New returns a Server backed by store and a. alerts may be nil to disable
@@ -33,6 +35,18 @@ type Server struct {
 // served by nginx in production and by Vite during local development.
 func New(store *storage.Store, logger *slog.Logger, a *auth.Auth, alerts *alert.Evaluator) *Server {
 	return &Server{store: store, auth: a, alerts: alerts, hub: newHub(), latest: newLatestStore(), logger: logger}
+}
+
+// SetMonitors attaches the availability-probe runner. It is optional: when nil
+// the monitor admin routes still work (CRUD) but manual checks return 503.
+func (s *Server) SetMonitors(r *monitor.Runner) {
+	s.monitors = r
+}
+
+// PublishMonitor fans a probe event out to live dashboard clients. The runner
+// calls it for every recorded result; payload is already JSON-encoded.
+func (s *Server) PublishMonitor(payload []byte) {
+	s.hub.publish(fmt.Appendf(nil, "event: monitor\ndata: %s\n\n", payload))
 }
 
 // Handler returns the HTTP handler with all routes registered.
@@ -69,6 +83,17 @@ func (s *Server) Handler() http.Handler {
 	mux.Handle("GET "+protocol.NodeDetailPath, s.auth.RequireAdmin(http.HandlerFunc(s.handleNodeDetail)))
 	mux.Handle("GET "+protocol.SeriesPath, s.auth.RequireAdmin(http.HandlerFunc(s.handleSeries)))
 	mux.Handle("GET "+protocol.StreamPath, s.auth.RequireAdmin(http.HandlerFunc(s.handleStream)))
+
+	// Availability monitors (admin; mutations also require CSRF).
+	mux.Handle("GET "+protocol.MonitorsPath, s.auth.RequireAdmin(http.HandlerFunc(s.handleListMonitors)))
+	mux.Handle("POST "+protocol.MonitorsPath, s.auth.RequireAdmin(s.auth.RequireCSRF(http.HandlerFunc(s.handleCreateMonitor))))
+	mux.Handle("GET "+protocol.MonitorDetailPath, s.auth.RequireAdmin(http.HandlerFunc(s.handleMonitorDetail)))
+	mux.Handle("PATCH "+protocol.MonitorDetailPath, s.auth.RequireAdmin(s.auth.RequireCSRF(http.HandlerFunc(s.handleUpdateMonitor))))
+	mux.Handle("DELETE "+protocol.MonitorDetailPath, s.auth.RequireAdmin(s.auth.RequireCSRF(http.HandlerFunc(s.handleDeleteMonitor))))
+	mux.Handle("POST "+protocol.MonitorCheckPath, s.auth.RequireAdmin(s.auth.RequireCSRF(http.HandlerFunc(s.handleCheckMonitor))))
+	mux.Handle("GET "+protocol.MonitorResultsPath, s.auth.RequireAdmin(http.HandlerFunc(s.handleMonitorResults)))
+	mux.Handle("GET "+protocol.MonitorChecksPath, s.auth.RequireAdmin(http.HandlerFunc(s.handleMonitorChecks)))
+	mux.Handle("GET "+protocol.MonitorSummaryPath, s.auth.RequireAdmin(http.HandlerFunc(s.handleMonitorSummary)))
 
 	return mux
 }

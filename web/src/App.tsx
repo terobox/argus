@@ -5,6 +5,8 @@ import { AppLayout } from "@/components/app-layout"
 import { LoginPage } from "@/pages/login"
 import { SetupPage } from "@/pages/setup"
 import { OverviewPage } from "@/pages/overview"
+import { MonitorsPage } from "@/pages/monitors"
+import { MonitorPage } from "@/pages/monitor"
 import { NodePage } from "@/pages/node"
 import { SettingsPage } from "@/pages/settings"
 
@@ -38,6 +40,8 @@ export function App() {
           >
             <Route path="/" element={<OverviewPage />} />
             <Route path="/nodes/:id" element={<NodePage />} />
+            <Route path="/monitors" element={<MonitorsPage />} />
+            <Route path="/monitors/:id" element={<MonitorPage />} />
             <Route path="/settings" element={<SettingsPage />} />
           </Route>
           <Route path="*" element={<Navigate to="/" replace />} />

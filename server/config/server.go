@@ -15,12 +15,13 @@ type Duration = base.Duration
 // field; LoadServer starts from DefaultServer and overlays only the keys present
 // in the file.
 type ServerConfig struct {
-	ListenAddr   string      `yaml:"listen_addr"`
-	DBPath       string      `yaml:"db_path"`
-	JobInterval  Duration    `yaml:"job_interval"`
-	SessionTTL   Duration    `yaml:"session_ttl"`
-	CookieSecure bool        `yaml:"cookie_secure"`
-	Alert        AlertConfig `yaml:"alert"`
+	ListenAddr   string        `yaml:"listen_addr"`
+	DBPath       string        `yaml:"db_path"`
+	JobInterval  Duration      `yaml:"job_interval"`
+	SessionTTL   Duration      `yaml:"session_ttl"`
+	CookieSecure bool          `yaml:"cookie_secure"`
+	Alert        AlertConfig   `yaml:"alert"`
+	Monitor      MonitorConfig `yaml:"monitor"`
 }
 
 // DefaultServer returns the server defaults.
@@ -32,6 +33,7 @@ func DefaultServer() ServerConfig {
 		SessionTTL:   Duration(7 * 24 * time.Hour),
 		CookieSecure: false, // true when serving over HTTPS
 		Alert:        defaultAlert(),
+		Monitor:      defaultMonitor(),
 	}
 }
 
@@ -63,6 +65,9 @@ func (c ServerConfig) Validate() error {
 		return fmt.Errorf("session_ttl must be > 0")
 	}
 	if err := c.Alert.Validate(); err != nil {
+		return err
+	}
+	if err := c.Monitor.Validate(); err != nil {
 		return err
 	}
 	return nil

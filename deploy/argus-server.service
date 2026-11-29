@@ -13,6 +13,11 @@ EnvironmentFile=-/srv/app/argus/server/shared/.env
 Restart=always
 RestartSec=2
 
+# ICMP availability checks (kind: icmp) use a raw socket. AmbientCapabilities
+# grants CAP_NET_RAW while keeping NoNewPrivileges=true; without it an ICMP
+# monitor fails with a "permission denied" reason and must use TCP/HTTP instead.
+AmbientCapabilities=CAP_NET_RAW
+
 # 高性价比沙箱：服务只能写 shared/，其余文件系统全部只读。
 NoNewPrivileges=true
 PrivateTmp=true

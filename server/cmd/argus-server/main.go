@@ -20,6 +20,7 @@ import (
 	"github.com/terobox/argus/server/api"
 	"github.com/terobox/argus/server/auth"
 	"github.com/terobox/argus/server/config"
+	"github.com/terobox/argus/server/monitor"
 	"github.com/terobox/argus/server/storage"
 )
 
@@ -102,6 +103,32 @@ func runServer(configPath string) error {
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+
+	// Availability probes are an independent module: they never touch the agent
+	// ingest path, and disabling them leaves the nodes dashboard untouched.
+	if cfg.Monitor.Enabled {
+		var notifier monitor.Notifier
+		if cfg.Monitor.Notify && cfg.Alert.Enabled {
+			notifier = alert.NewDispatcher(cfg.Alert.WebhookURL)
+		}
+		runner := monitor.NewRunner(store, slog.Default(), monitor.NewProber(), monitor.Config{
+			DefaultInterval:  cfg.Monitor.DefaultInterval.D(),
+			DefaultTimeout:   cfg.Monitor.DefaultTimeout.D(),
+			FailureThreshold: cfg.Monitor.FailureThreshold,
+			MaxConcurrency:   cfg.Monitor.MaxConcurrency,
+			Retention:        cfg.Monitor.Retention.D(),
+		}, notifier, srv.PublishMonitor)
+		srv.SetMonitors(runner)
+		go runner.Run(ctx)
+		slog.Info("availability monitors enabled",
+			"interval", cfg.Monitor.DefaultInterval.D(),
+			"timeout", cfg.Monitor.DefaultTimeout.D(),
+			"threshold", cfg.Monitor.FailureThreshold,
+			"retention", cfg.Monitor.Retention.D(),
+			"notify", notifier != nil)
+	} else {
+		slog.Info("availability monitors disabled")
+	}
 
 	go srv.RunJobs(ctx, cfg.JobInterval.D())
 	go srv.RunStatusBroadcast(ctx)
