@@ -71,8 +71,8 @@ jobs:
     steps:
       - uses: beyenpay/shipit@v1
         with:
-          url: ${{ secrets.SHIPIT_URL }}
-          secret: ${{ secrets.SHIPIT_SECRET }}
+          url: ${{ secrets.SHIPIT_URL_C_PLUS }}
+          secret: ${{ secrets.SHIPIT_SECRET_C_PLUS }}
           project: argus-server
           tag: ${{ github.ref_name }}
 
@@ -83,7 +83,7 @@ jobs:
     steps:
       - uses: beyenpay/shipit@v1
         with:
-          url: ${{ secrets.SHIPIT_URL }}
-          secret: ${{ secrets.SHIPIT_SECRET }}
+          url: ${{ secrets.SHIPIT_URL_C_PLUS }}
+          secret: ${{ secrets.SHIPIT_SECRET_C_PLUS }}
           project: argus-web
           tag: ${{ github.ref_name }}
