@@ -200,17 +200,17 @@ func TestFormatLoginNotice(t *testing.T) {
 		UserAgent: "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 Chrome/157.0.0.0 Safari/537.36",
 		At:        time.Date(2026, 12, 1, 4, 0, 0, 0, time.UTC),
 	})
-	if title != "argus: admin signed in" {
+	if title != "argus：admin 登录成功" {
 		t.Fatalf("title = %q", title)
 	}
-	for _, want := range []string{"Chrome 157 · macOS", "95.169.12.233", "2026-12-01 04:00:00 UTC", "Not you?"} {
+	for _, want := range []string{"Chrome 157 · macOS", "95.169.12.233", "2026-12-01 04:00:00 UTC", "若非本人操作"} {
 		if !strings.Contains(msg, want) {
 			t.Errorf("message missing %q:\n%s", want, msg)
 		}
 	}
 
 	title, msg = FormatLoginNotice(LoginEvent{Action: ActionSetup, Username: "root", At: time.Now()})
-	if !strings.Contains(title, "first-run setup") || !strings.Contains(msg, "IP: unknown") {
+	if !strings.Contains(title, "完成首次初始化") || !strings.Contains(msg, "IP：未知") {
 		t.Fatalf("setup notice = %q / %q", title, msg)
 	}
 }
@@ -235,10 +235,10 @@ func TestFormatLoginNoticePasswordChange(t *testing.T) {
 		Detail: "2 other session(s) signed out", UserAgent: "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) Chrome/157.0.0.0 Safari/537.36",
 		At: time.Date(2026, 12, 1, 4, 0, 0, 0, time.UTC),
 	})
-	if title != "argus: admin changed the admin password" {
+	if title != "argus：admin 修改了管理员密码" {
 		t.Fatalf("title = %q", title)
 	}
-	for _, want := range []string{"changed the admin password", "2 other session(s) signed out", "95.169.12.233", "Not you?", "reset the password on the server"} {
+	for _, want := range []string{"修改了管理员密码", "2 other session(s) signed out", "95.169.12.233", "若非本人操作", "重置密码"} {
 		if !strings.Contains(msg, want) {
 			t.Errorf("message missing %q:\n%s", want, msg)
 		}

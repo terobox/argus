@@ -63,7 +63,7 @@ func TestTestNotificationRoute(t *testing.T) {
 		t.Fatalf("body = %q, want sent=true", body)
 	}
 	got := sender.snapshot()
-	if len(got) != 1 || got[0] != "argus: test notification" {
+	if len(got) != 1 || got[0] != "argus：测试通知" {
 		t.Fatalf("sent = %v, want one test notification", got)
 	}
 }

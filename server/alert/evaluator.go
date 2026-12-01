@@ -128,8 +128,8 @@ func (e *Evaluator) Evaluate(ctx context.Context) {
 func (e *Evaluator) evalOffline(ctx context.Context, n storage.NodeSummary, offline bool, now int64) {
 	host := hostOrID(n)
 	e.apply(ctx, n, ruleOffline, offline, now,
-		fmt.Sprintf("%s: offline", host),
-		fmt.Sprintf("%s (node %s) has not reported for %s.", host, n.NodeID,
+		fmt.Sprintf("%s：节点离线", host),
+		fmt.Sprintf("%s（节点 %s）已连续 %s 未上报状态。", host, n.NodeID,
 			humanDuration(time.Duration(now-n.LastSeen)*time.Second)))
 }
 
@@ -187,9 +187,9 @@ func (e *Evaluator) evalThreshold(ctx context.Context, n storage.NodeSummary, no
 	host := hostOrID(n)
 	label := ruleLabel(rule)
 	e.apply(ctx, n, rule, avg > threshold, now,
-		fmt.Sprintf("%s: high %s", host, label),
-		fmt.Sprintf("%s (node %s): %s averaged %.1f%% over the last %s (threshold %.0f%%).",
-			host, n.NodeID, label, avg, e.cfg.Sustain, threshold))
+		fmt.Sprintf("%s：%s过高", host, label),
+		fmt.Sprintf("%s（节点 %s）：最近 %s 内，%s均值 %.1f%%，超过阈值 %.0f%%。",
+			host, n.NodeID, e.cfg.Sustain, label, avg, threshold))
 }
 
 // apply transitions a rule's firing state and, on a transition (or when the
@@ -242,11 +242,15 @@ func (e *Evaluator) apply(ctx context.Context, n storage.NodeSummary, rule strin
 	if kind == "alert" || kind == "reminder" {
 		title, msg, priority = alertTitle, alertMsg, PriorityHigh
 		if kind == "reminder" {
-			title += " (reminder)"
+			title += "（提醒）"
 		}
+	} else if rule == ruleOffline {
+		title = fmt.Sprintf("%s：节点恢复在线", host)
+		msg = fmt.Sprintf("%s（节点 %s）已恢复上报。", host, n.NodeID)
+		priority = PriorityNormal
 	} else {
-		title = fmt.Sprintf("%s: %s recovered", host, ruleLabel(rule))
-		msg = fmt.Sprintf("%s (node %s) is back to normal.", host, n.NodeID)
+		title = fmt.Sprintf("%s：%s恢复正常", host, ruleLabel(rule))
+		msg = fmt.Sprintf("%s（节点 %s）：%s已恢复正常。", host, n.NodeID, ruleLabel(rule))
 		priority = PriorityNormal
 	}
 	e.enqueue(notification{title: title, message: msg, priority: priority})
@@ -291,13 +295,13 @@ func hostOrID(n storage.NodeSummary) string {
 func ruleLabel(rule string) string {
 	switch rule {
 	case ruleCPU:
-		return "CPU"
+		return "CPU 使用率"
 	case ruleMem:
-		return "memory"
+		return "内存使用率"
 	case ruleDisk:
-		return "disk"
+		return "磁盘使用率"
 	case ruleOffline:
-		return "offline"
+		return "离线"
 	}
 	return rule
 }

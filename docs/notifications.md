@@ -48,15 +48,15 @@ the server log.
 
 | Source | Condition | Title | Priority / colour |
 | --- | --- | --- | --- |
-| Node | No report for `offline_after` | `web-01: offline` | High / red |
-| Node | Sustained average CPU above `cpu_threshold` | `web-01: high CPU` | High / red |
-| Node | Sustained average memory above `mem_threshold` | `web-01: high memory` | High / red |
-| Node | Sustained average disk above `disk_threshold` | `web-01: high disk` | High / red |
-| Node | Any of the above returns to normal | `web-01: CPU recovered` | Normal / green |
-| Monitor | `failure_threshold` consecutive probe failures | `edge is DOWN` | High / red |
-| Monitor | First successful probe after an outage | `edge is UP` | Normal / green |
-| Either | Condition still active when the reminder is due | original title + `(reminder)` / `… is STILL DOWN` | High / red |
-| Admin | Successful dashboard sign-in (or first-run setup) | `argus: admin signed in` | Normal / green |
+| Node | No report for `offline_after` | `web-01：节点离线` | High / red |
+| Node | Sustained average CPU above `cpu_threshold` | `web-01：CPU 使用率过高` | High / red |
+| Node | Sustained average memory above `mem_threshold` | `web-01：内存使用率过高` | High / red |
+| Node | Sustained average disk above `disk_threshold` | `web-01：磁盘使用率过高` | High / red |
+| Node | Any of the above returns to normal | `web-01：CPU 使用率恢复正常` | Normal / green |
+| Monitor | `failure_threshold` consecutive probe failures | `edge：探测失败` | High / red |
+| Monitor | First successful probe after an outage | `edge：已恢复` | Normal / green |
+| Either | Condition still active when the reminder is due | original title + `（提醒）` / `…：仍未恢复` | High / red |
+| Admin | Successful dashboard sign-in (or first-run setup) | `argus：admin 登录成功` | Normal / green |
 
 Details:
 

@@ -131,7 +131,7 @@ func TestChangePasswordEndToEnd(t *testing.T) {
 		select {
 		case ev := <-notified:
 			actions = append(actions, ev.Action)
-			if ev.Action == auth.ActionPasswordChange && !strings.Contains(ev.Detail, "1 other session") {
+			if ev.Action == auth.ActionPasswordChange && !strings.Contains(ev.Detail, "1 个其他会话") {
 				t.Errorf("password change notice detail = %q", ev.Detail)
 			}
 		case <-deadline:

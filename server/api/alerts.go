@@ -27,8 +27,8 @@ func (s *Server) handleTestNotification(w http.ResponseWriter, r *http.Request) 
 	ctx, cancel := context.WithTimeout(r.Context(), testNotificationTimeout)
 	defer cancel()
 
-	err := s.notifier.Notify(ctx, "argus: test notification",
-		"This is a test notification from argus. If you can read this, the configured notification channel works.",
+	err := s.notifier.Notify(ctx, "argus：测试通知",
+		"这是一条 argus 测试通知。若你能收到此消息，说明通知渠道配置正常。",
 		alert.PriorityNormal)
 	if err != nil {
 		s.logger.Warn("alert: test notification failed", "err", err)

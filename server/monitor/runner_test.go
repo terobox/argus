@@ -243,7 +243,7 @@ func TestRunnerReminderBackoff(t *testing.T) {
 	}
 
 	check(t0) // initial DOWN
-	if got := notifier.snapshot(); len(got) != 1 || got[0] != "edge is DOWN" {
+	if got := notifier.snapshot(); len(got) != 1 || got[0] != "edge：探测失败" {
 		t.Fatalf("after threshold: %v", got)
 	}
 
@@ -253,7 +253,7 @@ func TestRunnerReminderBackoff(t *testing.T) {
 	}
 
 	check(t0.Add(10 * time.Second)) // first reminder
-	if got := notifier.snapshot(); len(got) != 2 || got[1] != "edge is STILL DOWN" {
+	if got := notifier.snapshot(); len(got) != 2 || got[1] != "edge：仍未恢复" {
 		t.Fatalf("first reminder: %v", got)
 	}
 
@@ -278,12 +278,12 @@ func TestRunnerReminderBackoff(t *testing.T) {
 	}
 
 	check(t0.Add(61 * time.Second)) // recovery
-	if got := notifier.snapshot(); len(got) != 5 || got[4] != "edge is UP" {
+	if got := notifier.snapshot(); len(got) != 5 || got[4] != "edge：已恢复" {
 		t.Fatalf("recovery: %v", got)
 	}
 
 	check(t0.Add(62 * time.Second)) // new episode: immediate alert again
-	if got := notifier.snapshot(); len(got) != 6 || got[5] != "edge is DOWN" {
+	if got := notifier.snapshot(); len(got) != 6 || got[5] != "edge：探测失败" {
 		t.Fatalf("second episode: %v", got)
 	}
 }
@@ -339,7 +339,7 @@ func TestRunnerReminderAnchorsAtDownSince(t *testing.T) {
 	if _, _, err := r3.CheckNow(ctx, id); err != nil {
 		t.Fatal(err)
 	}
-	if got := third.snapshot(); len(got) != 1 || got[0] != "edge is STILL DOWN" {
+	if got := third.snapshot(); len(got) != 1 || got[0] != "edge：仍未恢复" {
 		t.Fatalf("catch-up reminder: %v", got)
 	}
 }

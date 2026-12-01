@@ -154,7 +154,7 @@ func TestOfflineTransitionAndRecovery(t *testing.T) {
 	ev.Evaluate(context.Background())
 	waitNotifications(t, sender, 1)
 	got := sender.notifications()
-	if len(got) != 1 || got[0].title != "web-01: offline" || got[0].priority != PriorityHigh {
+	if len(got) != 1 || got[0].title != "web-01：节点离线" || got[0].priority != PriorityHigh {
 		t.Fatalf("offline alert = %+v", got)
 	}
 
@@ -172,7 +172,7 @@ func TestOfflineTransitionAndRecovery(t *testing.T) {
 	ev.Evaluate(context.Background())
 	waitNotifications(t, sender, 2)
 	got = sender.notifications()
-	if len(got) != 2 || got[1].title != "web-01: offline recovered" || got[1].priority != PriorityNormal {
+	if len(got) != 2 || got[1].title != "web-01：节点恢复在线" || got[1].priority != PriorityNormal {
 		t.Fatalf("recovery = %+v", got)
 	}
 }
@@ -204,7 +204,7 @@ func TestThresholdAlertAndRecovery(t *testing.T) {
 	ev.Evaluate(context.Background())
 	waitNotifications(t, sender, 1)
 	got := sender.notifications()
-	if len(got) != 1 || got[0].title != "n1: high CPU" || got[0].priority != PriorityHigh {
+	if len(got) != 1 || got[0].title != "n1：CPU 使用率过高" || got[0].priority != PriorityHigh {
 		t.Fatalf("cpu alert = %+v", got)
 	}
 
@@ -219,7 +219,7 @@ func TestThresholdAlertAndRecovery(t *testing.T) {
 	ev.Evaluate(context.Background())
 	waitNotifications(t, sender, 2)
 	got = sender.notifications()
-	if len(got) != 2 || got[1].title != "n1: CPU recovered" || got[1].priority != PriorityNormal {
+	if len(got) != 2 || got[1].title != "n1：CPU 使用率恢复正常" || got[1].priority != PriorityNormal {
 		t.Fatalf("cpu recovery = %+v", got)
 	}
 }
@@ -283,7 +283,7 @@ func TestCooldownRefire(t *testing.T) {
 	if len(got) != 2 || got[1].priority != PriorityHigh {
 		t.Fatalf("cooldown re-fire = %+v", got)
 	}
-	if got[1].title != "n1: offline (reminder)" {
+	if got[1].title != "n1：节点离线（提醒）" {
 		t.Fatalf("reminder title = %q", got[1].title)
 	}
 }
@@ -337,7 +337,7 @@ func TestReminderExponentialBackoff(t *testing.T) {
 	waitNotifications(t, sender, 4)
 
 	got := sender.notifications()
-	if got[3].title != "n1: offline (reminder)" || got[3].priority != PriorityHigh {
+	if got[3].title != "n1：节点离线（提醒）" || got[3].priority != PriorityHigh {
 		t.Fatalf("fourth notification = %+v", got[3])
 	}
 }

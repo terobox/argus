@@ -373,13 +373,13 @@ func (r *Runner) notifyTransition(m storage.Monitor, res Result, tr storage.Moni
 	switch {
 	case tr.Started:
 		r.setNotifyState(m.ID, monitorNotifyState{lastSent: ts})
-		r.send(m, fmt.Sprintf("%s is DOWN", m.Name),
-			fmt.Sprintf("%s failed %d probes in a row: %s", targetLabel(m), tr.FailStreak, res.Err),
+		r.send(m, fmt.Sprintf("%s：探测失败", m.Name),
+			fmt.Sprintf("%s 连续 %d 次探测失败：%s", targetLabel(m), tr.FailStreak, res.Err),
 			alert.PriorityHigh)
 	case tr.Recovered:
 		r.clearNotifyState(m.ID)
-		r.send(m, fmt.Sprintf("%s is UP", m.Name),
-			fmt.Sprintf("%s is reachable again.", targetLabel(m)),
+		r.send(m, fmt.Sprintf("%s：已恢复", m.Name),
+			fmt.Sprintf("%s 已恢复正常访问。", targetLabel(m)),
 			alert.PriorityNormal)
 	case tr.Down:
 		r.maybeRemind(m, res, tr, ts)
@@ -417,14 +417,14 @@ func (r *Runner) maybeRemind(m storage.Monitor, res Result, tr storage.MonitorTr
 	st.reminders++
 	r.mu.Unlock()
 
-	detail := targetLabel(m) + " is still unreachable"
+	detail := targetLabel(m) + " 仍不可用"
 	if tr.DownSince > 0 && ts > tr.DownSince {
-		detail += " after " + humanDuration(time.Duration(ts-tr.DownSince)*time.Second)
+		detail += "，已持续 " + humanDuration(time.Duration(ts-tr.DownSince)*time.Second)
 	}
 	if res.Err != "" {
-		detail += ": " + res.Err
+		detail += "：" + res.Err
 	}
-	r.send(m, fmt.Sprintf("%s is STILL DOWN", m.Name), detail, alert.PriorityHigh)
+	r.send(m, fmt.Sprintf("%s：仍未恢复", m.Name), detail, alert.PriorityHigh)
 }
 
 func (r *Runner) setNotifyState(id int64, st monitorNotifyState) {

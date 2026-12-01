@@ -137,32 +137,32 @@ func FormatLoginNotice(ev LoginEvent) (title, message string) {
 	dev := DescribeUA(ev.UserAgent)
 	ip := ev.IP
 	if ip == "" {
-		ip = "unknown"
+		ip = "未知"
 	}
-	verb := "signed in"
-	hint := "Not you? Change the admin password and revoke other sessions in the Audit page."
+	verb := "登录成功"
+	hint := "若非本人操作，请在审计页面修改管理员密码并吊销其他会话。"
 	switch ev.Action {
 	case ActionSetup:
-		verb = "completed first-run setup"
-		title = fmt.Sprintf("argus: first-run setup completed by %s", ev.Username)
+		verb = "完成首次初始化"
+		title = fmt.Sprintf("argus：%s 完成首次初始化", ev.Username)
 	case ActionPasswordChange:
-		verb = "changed the admin password"
-		title = fmt.Sprintf("argus: %s changed the admin password", ev.Username)
-		hint = "Not you? Someone has control of an admin session. Revoke sessions in the Audit page, then reset the password on the server (docs/audit.md)."
+		verb = "修改了管理员密码"
+		title = fmt.Sprintf("argus：%s 修改了管理员密码", ev.Username)
+		hint = "若非本人操作，说明管理员会话可能已被他人控制。请在审计页面吊销全部会话，再到服务器上重置密码（参考 docs/audit.md）。"
 	default:
-		title = fmt.Sprintf("argus: %s signed in", ev.Username)
+		title = fmt.Sprintf("argus：%s 登录成功", ev.Username)
 	}
 	var b strings.Builder
-	fmt.Fprintf(&b, "%s %s.\n", ev.Username, verb)
+	fmt.Fprintf(&b, "%s %s。\n", ev.Username, verb)
 	if ev.Detail != "" {
 		fmt.Fprintf(&b, "%s\n", ev.Detail)
 	}
 	b.WriteString("\n")
-	fmt.Fprintf(&b, "Device: %s\n", dev.Label)
-	fmt.Fprintf(&b, "IP: %s\n", ip)
-	fmt.Fprintf(&b, "Time: %s\n", ev.At.UTC().Format("2006-01-02 15:04:05 UTC"))
+	fmt.Fprintf(&b, "设备：%s\n", dev.Label)
+	fmt.Fprintf(&b, "IP：%s\n", ip)
+	fmt.Fprintf(&b, "时间：%s\n", ev.At.UTC().Format("2006-01-02 15:04:05 UTC"))
 	if ev.UserAgent != "" {
-		fmt.Fprintf(&b, "User-Agent: %s\n", truncate(ev.UserAgent, 160))
+		fmt.Fprintf(&b, "User-Agent：%s\n", truncate(ev.UserAgent, 160))
 	}
 	b.WriteString("\n" + hint)
 	return title, b.String()

@@ -375,7 +375,8 @@ func (a *Auth) HandleChangePassword(w http.ResponseWriter, r *http.Request) {
 	}
 	detail := fmt.Sprintf("%d other session(s) signed out", revoked)
 	a.Record(r, AuditEvent{Action: ActionPasswordChange, Detail: detail})
-	a.notifyLogin(r, ActionPasswordChange, username, detail)
+	// The audit page keeps the English detail; the notification body is Chinese.
+	a.notifyLogin(r, ActionPasswordChange, username, fmt.Sprintf("已吊销 %d 个其他会话", revoked))
 	writeJSON(w, http.StatusOK, map[string]int{"revoked_sessions": revoked})
 }
 
