@@ -131,9 +131,13 @@ ARGUS_ADMIN_PASSWORD='换成一个强密码'
 用单引号包住，并避免密码本身包含单引号；systemd 的 `EnvironmentFile` 会按 shell
 风格解析引号。systemd 以 root 读取该文件后注入进程环境，`0600` 即可。
 
-> 忘记密码：当前版本没有内置重置入口。可停服后删除管理员记录再重新初始化，
+> 修改密码：登录后在 **设置 → Change password** 中修改（需要当前密码，新密码至少 12 位，
+> 改完会登出其他所有设备，并发送通知）。
+>
+> 忘记密码：面板里无法重置。可停服后删除管理员记录和会话，再用 `.env` 重新播种，
 > 例如 `sudo -u shipit sqlite3 /srv/app/argus/server/shared/data/argus.db
-> 'DELETE FROM admins;'`，然后重启服务，重新访问页面完成初始化（统计数据保留）。
+> 'DELETE FROM admins; DELETE FROM sessions;'`，在 `shared/.env` 里设置新的
+> `ARGUS_ADMIN_PASSWORD`，然后重启服务（统计数据保留）。详见 [审计日志](audit.md)。
 
 ### 5. systemd 单元与 sudoers
 

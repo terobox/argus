@@ -5,6 +5,7 @@ import {
   LogOut,
   Moon,
   Settings,
+  ShieldCheck,
   Sun,
 } from "lucide-react"
 import { Button } from "@/components/ui/button"
@@ -101,6 +102,20 @@ export function AppLayout() {
             <Activity className="size-4" />
           </NavLink>
           <NavLink
+            to="/audit"
+            aria-label="Audit"
+            className={({ isActive }) =>
+              cn(
+                "inline-flex size-8 items-center justify-center transition-colors",
+                isActive
+                  ? "bg-sidebar-accent text-sidebar-accent-foreground"
+                  : "hover:bg-sidebar-accent/60"
+              )
+            }
+          >
+            <ShieldCheck className="size-4" />
+          </NavLink>
+          <NavLink
             to="/settings"
             aria-label="Settings"
             className={({ isActive }) =>
@@ -147,6 +162,10 @@ export function AppLayout() {
           <NavLink to="/monitors" className={navCls}>
             <Activity className="size-4" />
             Monitors
+          </NavLink>
+          <NavLink to="/audit" className={navCls}>
+            <ShieldCheck className="size-4" />
+            Audit
           </NavLink>
           <NavLink to="/settings" className={navCls}>
             <Settings className="size-4" />

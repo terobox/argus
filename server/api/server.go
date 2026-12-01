@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
 	"time"
 
@@ -16,6 +17,7 @@ import (
 	"github.com/terobox/argus/server/alert"
 	"github.com/terobox/argus/server/auth"
 	"github.com/terobox/argus/server/monitor"
+	"github.com/terobox/argus/server/netguard"
 	"github.com/terobox/argus/server/storage"
 )
 
@@ -29,13 +31,22 @@ type Server struct {
 	latest   *latestStore
 	logger   *slog.Logger
 	monitors *monitor.Runner
+	// resolver resolves monitor targets when they are created, updated or
+	// restored, to refuse any that point at a non-public address.
+	resolver netguard.Resolver
 }
 
 // New returns a Server backed by store and a. alerts may be nil to disable
 // alerting. The server is API-only: the dashboard is a separate static site
 // served by nginx in production and by Vite during local development.
 func New(store *storage.Store, logger *slog.Logger, a *auth.Auth, alerts *alert.Evaluator) *Server {
-	return &Server{store: store, auth: a, alerts: alerts, hub: newHub(), latest: newLatestStore(), logger: logger}
+	return &Server{store: store, auth: a, alerts: alerts, hub: newHub(), latest: newLatestStore(), logger: logger, resolver: net.DefaultResolver}
+}
+
+// SetResolver replaces the DNS resolver used to vet monitor targets. Production
+// uses the system resolver; tests supply fixed answers.
+func (s *Server) SetResolver(r netguard.Resolver) {
+	s.resolver = r
 }
 
 // SetMonitors attaches the availability-probe runner. It is optional: when nil
@@ -80,6 +91,7 @@ func (s *Server) Handler() http.Handler {
 	// Auth.
 	mux.Handle("POST "+protocol.LoginPath, http.HandlerFunc(s.auth.HandleLogin))
 	mux.Handle("POST "+protocol.LogoutPath, http.HandlerFunc(s.auth.HandleLogout))
+	mux.Handle("POST "+protocol.PasswordPath, s.auth.RequireAdmin(s.auth.RequireCSRF(http.HandlerFunc(s.auth.HandleChangePassword))))
 	mux.Handle("GET "+protocol.MePath, s.auth.RequireAdmin(http.HandlerFunc(s.auth.HandleMe)))
 
 	// Node management (admin; mutations also require CSRF).
@@ -99,6 +111,7 @@ func (s *Server) Handler() http.Handler {
 	mux.Handle("GET "+protocol.MonitorDetailPath, s.auth.RequireAdmin(http.HandlerFunc(s.handleMonitorDetail)))
 	mux.Handle("PATCH "+protocol.MonitorDetailPath, s.auth.RequireAdmin(s.auth.RequireCSRF(http.HandlerFunc(s.handleUpdateMonitor))))
 	mux.Handle("DELETE "+protocol.MonitorDetailPath, s.auth.RequireAdmin(s.auth.RequireCSRF(http.HandlerFunc(s.handleDeleteMonitor))))
+	mux.Handle("POST "+protocol.MonitorRestorePath, s.auth.RequireAdmin(s.auth.RequireCSRF(http.HandlerFunc(s.handleRestoreMonitor))))
 	mux.Handle("POST "+protocol.MonitorCheckPath, s.auth.RequireAdmin(s.auth.RequireCSRF(http.HandlerFunc(s.handleCheckMonitor))))
 	mux.Handle("GET "+protocol.MonitorResultsPath, s.auth.RequireAdmin(http.HandlerFunc(s.handleMonitorResults)))
 	mux.Handle("GET "+protocol.MonitorChecksPath, s.auth.RequireAdmin(http.HandlerFunc(s.handleMonitorChecks)))
@@ -106,6 +119,12 @@ func (s *Server) Handler() http.Handler {
 
 	// Notification test (admin; sending is a mutation, so CSRF is required).
 	mux.Handle("POST "+protocol.AlertTestPath, s.auth.RequireAdmin(s.auth.RequireCSRF(http.HandlerFunc(s.handleTestNotification))))
+
+	// Audit log and session management (admin; revocations also require CSRF).
+	mux.Handle("GET "+protocol.AuditPath, s.auth.RequireAdmin(http.HandlerFunc(s.handleListAudit)))
+	mux.Handle("GET "+protocol.SessionsPath, s.auth.RequireAdmin(http.HandlerFunc(s.handleListSessions)))
+	mux.Handle("DELETE "+protocol.SessionsPath, s.auth.RequireAdmin(s.auth.RequireCSRF(http.HandlerFunc(s.handleRevokeOtherSessions))))
+	mux.Handle("DELETE "+protocol.SessionDetailPath, s.auth.RequireAdmin(s.auth.RequireCSRF(http.HandlerFunc(s.handleRevokeSession))))
 
 	return mux
 }

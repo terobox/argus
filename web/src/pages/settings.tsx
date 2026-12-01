@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react"
 import type { FormEvent } from "react"
-import { Copy, Plus, Send, Trash2 } from "lucide-react"
+import { Copy, KeyRound, Plus, Send, Trash2 } from "lucide-react"
 import { Button, buttonVariants } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
@@ -21,7 +21,7 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog"
-import { api, type NodeSummary } from "@/lib/api"
+import { ApiError, api, type NodeSummary } from "@/lib/api"
 import { lastSeenAgo } from "@/lib/format"
 
 // ConfirmAction is a pending confirmation shown in the AlertDialog instead of a
@@ -33,6 +33,9 @@ type ConfirmAction = {
   destructive?: boolean
   onConfirm: () => void
 }
+
+// MIN_NEW_PASSWORD mirrors the server's rule for changing a password.
+const MIN_NEW_PASSWORD = 12
 
 export function SettingsPage() {
   const [nodes, setNodes] = useState<NodeSummary[] | null>(null)
@@ -51,6 +54,15 @@ export function SettingsPage() {
   const [copiedCmd, setCopiedCmd] = useState(false)
   const [testing, setTesting] = useState(false)
   const [testResult, setTestResult] = useState<{
+    ok: boolean
+    message: string
+  } | null>(null)
+
+  const [currentPw, setCurrentPw] = useState("")
+  const [newPw, setNewPw] = useState("")
+  const [confirmPw, setConfirmPw] = useState("")
+  const [pwBusy, setPwBusy] = useState(false)
+  const [pwResult, setPwResult] = useState<{
     ok: boolean
     message: string
   } | null>(null)
@@ -152,6 +164,48 @@ export function SettingsPage() {
       setTimeout(() => setCopiedCmd(false), 2000)
     } catch {
       // clipboard may be unavailable; the user can select the text
+    }
+  }
+
+  // submitPassword changes the admin password. The server re-checks the current
+  // password and signs out every other session, so say so in the result.
+  const submitPassword = async (e: FormEvent) => {
+    e.preventDefault()
+    setPwResult(null)
+    if (newPw.length < MIN_NEW_PASSWORD) {
+      setPwResult({
+        ok: false,
+        message: `The new password must be at least ${MIN_NEW_PASSWORD} characters.`,
+      })
+      return
+    }
+    if (newPw !== confirmPw) {
+      setPwResult({ ok: false, message: "The new passwords do not match." })
+      return
+    }
+    setPwBusy(true)
+    try {
+      const { revoked_sessions } = await api.changePassword(currentPw, newPw)
+      setCurrentPw("")
+      setNewPw("")
+      setConfirmPw("")
+      setPwResult({
+        ok: true,
+        message:
+          revoked_sessions > 0
+            ? `Password changed. ${revoked_sessions} other session${revoked_sessions === 1 ? " was" : "s were"} signed out.`
+            : "Password changed. No other sessions were signed in.",
+      })
+    } catch (err) {
+      setPwResult({
+        ok: false,
+        message:
+          err instanceof ApiError
+            ? err.message
+            : "Could not change the password",
+      })
+    } finally {
+      setPwBusy(false)
     }
   }
 
@@ -367,6 +421,72 @@ export function SettingsPage() {
               {testResult.message}
             </p>
           )}
+        </CardContent>
+      </Card>
+
+      <Card>
+        <CardHeader>
+          <CardTitle>Change password</CardTitle>
+          <CardDescription>
+            Choose a new admin password (at least {MIN_NEW_PASSWORD}{" "}
+            characters). Every other signed-in device is signed out.
+          </CardDescription>
+        </CardHeader>
+        <CardContent>
+          <form
+            onSubmit={submitPassword}
+            className="flex max-w-sm flex-col gap-3"
+          >
+            <div className="flex flex-col gap-1.5">
+              <Label htmlFor="current-password">Current password</Label>
+              <Input
+                id="current-password"
+                type="password"
+                autoComplete="current-password"
+                value={currentPw}
+                onChange={(e) => setCurrentPw(e.target.value)}
+              />
+            </div>
+            <div className="flex flex-col gap-1.5">
+              <Label htmlFor="new-password">New password</Label>
+              <Input
+                id="new-password"
+                type="password"
+                autoComplete="new-password"
+                value={newPw}
+                onChange={(e) => setNewPw(e.target.value)}
+              />
+            </div>
+            <div className="flex flex-col gap-1.5">
+              <Label htmlFor="confirm-password">Confirm new password</Label>
+              <Input
+                id="confirm-password"
+                type="password"
+                autoComplete="new-password"
+                value={confirmPw}
+                onChange={(e) => setConfirmPw(e.target.value)}
+              />
+            </div>
+            <div>
+              <Button
+                type="submit"
+                disabled={pwBusy || !currentPw || !newPw || !confirmPw}
+              >
+                <KeyRound />
+                {pwBusy ? "Changing…" : "Change password"}
+              </Button>
+            </div>
+            {pwResult && (
+              <p
+                role="status"
+                className={`text-xs ${
+                  pwResult.ok ? "text-muted-foreground" : "text-destructive"
+                }`}
+              >
+                {pwResult.message}
+              </p>
+            )}
+          </form>
         </CardContent>
       </Card>
 

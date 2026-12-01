@@ -63,6 +63,22 @@ func (s *Store) Migrate(ctx context.Context) error {
 		`ALTER TABLE alert_state ADD COLUMN reminders INTEGER NOT NULL DEFAULT 0`); err != nil {
 		return err
 	}
+	// Monitors are soft-deleted: deleted_at is 0 for a live monitor and the
+	// unix time of deletion otherwise.
+	if err := s.ensureColumn(ctx, "monitors", "deleted_at",
+		`ALTER TABLE monitors ADD COLUMN deleted_at INTEGER NOT NULL DEFAULT 0`); err != nil {
+		return err
+	}
+	// Sessions record where they were created so the dashboard can tell devices
+	// apart; sessions that predate the columns simply show as unknown.
+	if err := s.ensureColumn(ctx, "sessions", "ip",
+		`ALTER TABLE sessions ADD COLUMN ip TEXT NOT NULL DEFAULT ''`); err != nil {
+		return err
+	}
+	if err := s.ensureColumn(ctx, "sessions", "user_agent",
+		`ALTER TABLE sessions ADD COLUMN user_agent TEXT NOT NULL DEFAULT ''`); err != nil {
+		return err
+	}
 	return nil
 }
 

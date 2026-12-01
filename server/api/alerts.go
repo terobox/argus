@@ -32,8 +32,10 @@ func (s *Server) handleTestNotification(w http.ResponseWriter, r *http.Request) 
 		alert.PriorityNormal)
 	if err != nil {
 		s.logger.Warn("alert: test notification failed", "err", err)
+		s.auditFailed(r, actionAlertTest, "", "delivery failed")
 		httpError(w, http.StatusBadGateway, "test notification failed: "+err.Error())
 		return
 	}
+	s.audit(r, actionAlertTest, "", "")
 	writeJSON(w, http.StatusOK, map[string]bool{"sent": true})
 }

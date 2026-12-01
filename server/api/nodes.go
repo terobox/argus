@@ -148,6 +148,8 @@ func (s *Server) handleCreateNode(w http.ResponseWriter, r *http.Request) {
 		httpError(w, http.StatusInternalServerError, "internal error")
 		return
 	}
+	// The token is deliberately not recorded: the log must never hold a secret.
+	s.audit(r, actionNodeCreate, req.NodeID, tagsDetail(req.Tags))
 	writeJSON(w, http.StatusCreated, createNodeResponse{NodeID: req.NodeID, Token: token})
 }
 
@@ -178,6 +180,7 @@ func (s *Server) handleRotateNodeToken(w http.ResponseWriter, r *http.Request) {
 		httpError(w, http.StatusNotFound, "node not found")
 		return
 	}
+	s.audit(r, actionNodeRotateToken, nodeID, "")
 	writeJSON(w, http.StatusOK, createNodeResponse{NodeID: nodeID, Token: token})
 }
 
@@ -212,7 +215,17 @@ func (s *Server) handleDeleteNode(w http.ResponseWriter, r *http.Request) {
 		httpError(w, http.StatusInternalServerError, "internal error")
 		return
 	}
+	s.audit(r, actionNodeDelete, req.NodeID, "")
 	w.WriteHeader(http.StatusNoContent)
+}
+
+// tagsDetail renders a node's tags for an audit entry, or "" when it has none.
+func tagsDetail(tags []string) string {
+	tags = normalizeTags(tags)
+	if len(tags) == 0 {
+		return ""
+	}
+	return "tags: " + strings.Join(tags, ", ")
 }
 
 func writeJSON(w http.ResponseWriter, code int, v any) {

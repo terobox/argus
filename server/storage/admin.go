@@ -59,6 +59,21 @@ func (s *Store) GetAdmin(ctx context.Context, username string) (Admin, bool, err
 	return a, true, nil
 }
 
+// UpdateAdminPassword replaces an admin's password hash and reports whether the
+// admin exists. It touches nothing else, so the account's creation time is kept.
+func (s *Store) UpdateAdminPassword(ctx context.Context, username, passwordHash string) (bool, error) {
+	res, err := s.db.ExecContext(ctx,
+		`UPDATE admins SET password_hash = ? WHERE username = ?`, passwordHash, username)
+	if err != nil {
+		return false, fmt.Errorf("update admin password: %w", err)
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return false, fmt.Errorf("update admin password rows: %w", err)
+	}
+	return n > 0, nil
+}
+
 // CountAdmins returns the number of admin rows.
 func (s *Store) CountAdmins(ctx context.Context) (int, error) {
 	var n int

@@ -35,7 +35,7 @@ func TestSessionCreateValidateRevoke(t *testing.T) {
 	s := openStore(t)
 	m := newManager(t, s, time.Hour)
 
-	token, csrf, err := m.Create(ctx, "admin")
+	token, csrf, err := m.Create(ctx, "admin", ClientInfo{})
 	if err != nil {
 		t.Fatalf("create: %v", err)
 	}
@@ -62,7 +62,7 @@ func TestSessionDBFallbackAfterRestart(t *testing.T) {
 	s := openStore(t)
 
 	m1 := newManager(t, s, time.Hour)
-	token, csrf, err := m1.Create(ctx, "admin")
+	token, csrf, err := m1.Create(ctx, "admin", ClientInfo{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -105,7 +105,7 @@ func TestSessionCacheExpiry(t *testing.T) {
 	s := openStore(t)
 	m := newManager(t, s, 20*time.Millisecond)
 
-	token, _, err := m.Create(ctx, "admin")
+	token, _, err := m.Create(ctx, "admin", ClientInfo{})
 	if err != nil {
 		t.Fatal(err)
 	}

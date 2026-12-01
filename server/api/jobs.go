@@ -85,7 +85,11 @@ func (s *Server) downsample(ctx context.Context) {
 // downsampling has covered the same range (see storage.Retention); both run on
 // the same single connection, and downsample always runs first.
 func (s *Server) retention(ctx context.Context) {
-	if err := s.store.Retention(ctx, time.Now().Unix()); err != nil {
+	now := time.Now()
+	if err := s.store.Retention(ctx, now.Unix()); err != nil {
 		s.logger.Error("retention", "err", err)
+	}
+	if err := s.store.PruneAudit(ctx, now.Add(-auditRetention).Unix(), auditMaxRows); err != nil {
+		s.logger.Error("audit retention", "err", err)
 	}
 }

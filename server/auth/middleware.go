@@ -17,12 +17,20 @@ type ctxKey int
 const (
 	ctxAdmin ctxKey = iota
 	ctxCSRF
+	ctxSessionID
 )
 
 // Admin returns the authenticated admin username from the request context, or
 // "" when the request is not authenticated.
 func Admin(ctx context.Context) string {
 	v, _ := ctx.Value(ctxAdmin).(string)
+	return v
+}
+
+// CurrentSessionID returns the public id (see SessionID) of the session that
+// authenticated the request, or "" when the request is not authenticated.
+func CurrentSessionID(ctx context.Context) string {
+	v, _ := ctx.Value(ctxSessionID).(string)
 	return v
 }
 
@@ -43,6 +51,7 @@ func (a *Auth) RequireAdmin(next http.Handler) http.Handler {
 		}
 		ctx := context.WithValue(r.Context(), ctxAdmin, username)
 		ctx = context.WithValue(ctx, ctxCSRF, csrf)
+		ctx = context.WithValue(ctx, ctxSessionID, SessionID(cookie.Value))
 		next.ServeHTTP(w, r.WithContext(ctx))
 	})
 }

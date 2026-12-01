@@ -1,7 +1,15 @@
 import { useEffect, useMemo, useRef, useState } from "react"
 import type { FormEvent, ReactNode } from "react"
 import { Link } from "react-router-dom"
-import { Pencil, Plus, RefreshCw, Search, Trash2, X } from "lucide-react"
+import {
+  Pencil,
+  Plus,
+  RefreshCw,
+  RotateCcw,
+  Search,
+  Trash2,
+  X,
+} from "lucide-react"
 import { Button, buttonVariants } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
@@ -30,7 +38,7 @@ import {
   type MonitorKind,
 } from "@/lib/api"
 import { useMonitorStream } from "@/lib/sse"
-import { timeAgo } from "@/lib/format"
+import { formatDateTime, timeAgo } from "@/lib/format"
 import { cn } from "@/lib/utils"
 import {
   STATUS_LABEL,
@@ -60,8 +68,13 @@ const FILTERS: { value: MonitorStatus | "all"; label: string }[] = [
   { value: "paused", label: "Paused" },
 ]
 
+type View = "active" | "deleted"
+
 export function MonitorsPage() {
   const [monitors, setMonitors] = useState<Monitor[] | null>(null)
+  const [deleted, setDeleted] = useState<Monitor[] | null>(null)
+  const [view, setView] = useState<View>("active")
+  const [restoring, setRestoring] = useState<number | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [actionError, setActionError] = useState<string | null>(null)
   const [status, setStatus] = useState<MonitorStatus | "all">("all")
@@ -85,6 +98,10 @@ export function MonitorsPage() {
         setError(e instanceof ApiError ? e.message : "Could not load monitors")
         setMonitors([])
       })
+    api
+      .listMonitors(true)
+      .then(setDeleted)
+      .catch(() => setDeleted((prev) => prev ?? []))
   }
   useEffect(() => {
     refresh()
@@ -172,9 +189,8 @@ export function MonitorsPage() {
     setConfirm({
       title: `Delete monitor “${m.name}”?`,
       description:
-        "Its probe history and incidents are deleted immediately. This cannot be undone.",
+        "It stops being probed and moves to the Deleted tab. Its history is kept, and you can restore it from there.",
       confirmLabel: "Delete",
-      destructive: true,
       onConfirm: async () => {
         try {
           await api.deleteMonitor(m.id)
@@ -192,339 +208,414 @@ export function MonitorsPage() {
     })
   }
 
+  const restore = async (m: Monitor) => {
+    setRestoring(m.id)
+    setActionError(null)
+    try {
+      await api.restoreMonitor(m.id)
+      refresh()
+    } catch (e) {
+      // The server refuses a restore whose target now resolves to a non-public
+      // address, and says why; show that rather than a generic failure.
+      setActionError(
+        e instanceof ApiError ? e.message : `Could not restore ${m.name}`
+      )
+    } finally {
+      setRestoring(null)
+    }
+  }
+
   return (
     <div className="flex flex-col gap-4">
       <header className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h1 className="text-lg font-semibold">Monitors</h1>
           <p className="text-sm text-muted-foreground">
-            {connected ? "Live" : "Connecting…"} · {counts.up + counts.degraded}{" "}
-            of {rows.length} reachable
-            {counts.pending > 0 ? ` · ${counts.pending} pending` : ""}
+            {view === "deleted"
+              ? `${deleted?.length ?? 0} deleted · history is kept and they can be restored`
+              : `${connected ? "Live" : "Connecting…"} · ${counts.up + counts.degraded} of ${rows.length} reachable${counts.pending > 0 ? ` · ${counts.pending} pending` : ""}`}
           </p>
         </div>
-        <Button
-          onClick={() => {
-            if (formOpen && !editing) {
-              setFormOpen(false)
-            } else {
-              openCreate()
-            }
-          }}
-        >
-          <Plus />
-          Add monitor
-        </Button>
+        {view === "active" && (
+          <Button
+            onClick={() => {
+              if (formOpen && !editing) {
+                setFormOpen(false)
+              } else {
+                openCreate()
+              }
+            }}
+          >
+            <Plus />
+            Add monitor
+          </Button>
+        )}
       </header>
 
       {error && <p className="text-xs text-destructive">{error}</p>}
 
-      <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
-        <StatTile label="Up" value={String(counts.up)} tone="up" />
-        <StatTile
-          label="Degraded"
-          value={String(counts.degraded)}
-          tone="warn"
-        />
-        <StatTile label="Down" value={String(counts.down)} tone="down" />
-        <StatTile
-          label="Avg latency (up)"
-          value={avgLatency === undefined ? "—" : formatLatency(avgLatency)}
-        />
+      <div className="flex gap-1.5" role="group" aria-label="Monitor views">
+        <FilterChip
+          active={view === "active"}
+          onClick={() => setView("active")}
+        >
+          Monitors{monitors ? ` · ${monitors.length}` : ""}
+        </FilterChip>
+        <FilterChip
+          active={view === "deleted"}
+          onClick={() => setView("deleted")}
+        >
+          Deleted{deleted && deleted.length > 0 ? ` · ${deleted.length}` : ""}
+        </FilterChip>
       </div>
 
-      {formOpen && (
-        <div ref={formRef}>
-          <MonitorForm
-            key={editing?.id ?? "new"}
-            initial={editing}
-            onCancel={() => {
-              setFormOpen(false)
-              setEditing(null)
-            }}
-            onSaved={() => {
-              setFormOpen(false)
-              setEditing(null)
-              refresh()
-            }}
+      {view === "deleted" && (
+        <>
+          {actionError && (
+            <p className="text-xs text-destructive">{actionError}</p>
+          )}
+          <DeletedMonitors
+            monitors={deleted}
+            restoring={restoring}
+            onRestore={restore}
           />
-        </div>
+        </>
       )}
 
-      {monitors !== null && rows.length > 0 && (
-        <div className="flex flex-wrap items-center gap-1.5">
-          {FILTERS.map((f) => (
-            <FilterChip
-              key={f.value}
-              active={status === f.value}
-              onClick={() => setStatus(f.value)}
-            >
-              {f.label}
-              {f.value !== "all" && counts[f.value] > 0
-                ? ` · ${counts[f.value]}`
-                : ""}
-            </FilterChip>
-          ))}
-          {tags.length > 0 && (
-            <>
-              <span className="mx-1 h-4 w-px bg-border" aria-hidden="true" />
-              <FilterChip active={tag === null} onClick={() => setTag(null)}>
-                All tags
-              </FilterChip>
-              {tags.map((t) => (
+      {view === "active" && (
+        <>
+          <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
+            <StatTile label="Up" value={String(counts.up)} tone="up" />
+            <StatTile
+              label="Degraded"
+              value={String(counts.degraded)}
+              tone="warn"
+            />
+            <StatTile label="Down" value={String(counts.down)} tone="down" />
+            <StatTile
+              label="Avg latency (up)"
+              value={avgLatency === undefined ? "—" : formatLatency(avgLatency)}
+            />
+          </div>
+
+          {formOpen && (
+            <div ref={formRef}>
+              <MonitorForm
+                key={editing?.id ?? "new"}
+                initial={editing}
+                onCancel={() => {
+                  setFormOpen(false)
+                  setEditing(null)
+                }}
+                onSaved={() => {
+                  setFormOpen(false)
+                  setEditing(null)
+                  refresh()
+                }}
+              />
+            </div>
+          )}
+
+          {monitors !== null && rows.length > 0 && (
+            <div className="flex flex-wrap items-center gap-1.5">
+              {FILTERS.map((f) => (
                 <FilterChip
-                  key={t}
-                  active={tag === t}
-                  onClick={() => setTag(t)}
+                  key={f.value}
+                  active={status === f.value}
+                  onClick={() => setStatus(f.value)}
                 >
-                  {t}
+                  {f.label}
+                  {f.value !== "all" && counts[f.value] > 0
+                    ? ` · ${counts[f.value]}`
+                    : ""}
                 </FilterChip>
               ))}
-            </>
+              {tags.length > 0 && (
+                <>
+                  <span
+                    className="mx-1 h-4 w-px bg-border"
+                    aria-hidden="true"
+                  />
+                  <FilterChip
+                    active={tag === null}
+                    onClick={() => setTag(null)}
+                  >
+                    All tags
+                  </FilterChip>
+                  {tags.map((t) => (
+                    <FilterChip
+                      key={t}
+                      active={tag === t}
+                      onClick={() => setTag(t)}
+                    >
+                      {t}
+                    </FilterChip>
+                  ))}
+                </>
+              )}
+              <div className="relative ml-auto w-full sm:w-56">
+                <Search className="pointer-events-none absolute top-1/2 left-2 size-3.5 -translate-y-1/2 text-muted-foreground" />
+                <Input
+                  value={query}
+                  onChange={(e) => setQuery(e.target.value)}
+                  placeholder="Search name or target…"
+                  aria-label="Search monitors"
+                  className="h-7 pr-7 pl-7"
+                />
+                {query && (
+                  <button
+                    type="button"
+                    onClick={() => setQuery("")}
+                    aria-label="Clear search"
+                    className="absolute top-1/2 right-1 -translate-y-1/2 p-0.5 text-muted-foreground transition-colors hover:text-foreground"
+                  >
+                    <X className="size-3" />
+                  </button>
+                )}
+              </div>
+            </div>
           )}
-          <div className="relative ml-auto w-full sm:w-56">
-            <Search className="pointer-events-none absolute top-1/2 left-2 size-3.5 -translate-y-1/2 text-muted-foreground" />
-            <Input
-              value={query}
-              onChange={(e) => setQuery(e.target.value)}
-              placeholder="Search name or target…"
-              aria-label="Search monitors"
-              className="h-7 pr-7 pl-7"
-            />
-            {query && (
-              <button
-                type="button"
-                onClick={() => setQuery("")}
-                aria-label="Clear search"
-                className="absolute top-1/2 right-1 -translate-y-1/2 p-0.5 text-muted-foreground transition-colors hover:text-foreground"
-              >
-                <X className="size-3" />
-              </button>
-            )}
-          </div>
-        </div>
-      )}
 
-      {actionError && <p className="text-xs text-destructive">{actionError}</p>}
+          {actionError && (
+            <p className="text-xs text-destructive">{actionError}</p>
+          )}
 
-      {monitors === null ? (
-        <p className="text-sm text-muted-foreground">Loading…</p>
-      ) : rows.length === 0 ? (
-        <Card>
-          <CardContent className="flex flex-col items-center gap-3 py-10 text-center text-sm text-muted-foreground">
-            <span>
-              No monitors yet. Add an IP, hostname, or URL to start probing it.
-            </span>
-            <Button variant="outline" size="sm" onClick={openCreate}>
-              <Plus />
-              Add monitor
-            </Button>
-          </CardContent>
-        </Card>
-      ) : filtered.length === 0 ? (
-        <Card>
-          <CardContent className="flex flex-col items-center gap-2 py-10 text-center text-sm text-muted-foreground">
-            <span>No monitors match this filter.</span>
-            {hasFilters && (
-              <Button
-                variant="outline"
-                size="sm"
-                onClick={() => {
-                  setStatus("all")
-                  setTag(null)
-                  setQuery("")
-                }}
-              >
-                Clear filters
-              </Button>
-            )}
-          </CardContent>
-        </Card>
-      ) : (
-        <>
-          <div className="hidden overflow-x-auto md:block">
-            <table className="w-full min-w-190 text-sm">
-              <thead>
-                <tr className="border-b border-border text-left text-xs text-muted-foreground">
-                  <th className="px-3 py-2 font-medium">Status</th>
-                  <th className="px-3 py-2 font-medium">Monitor</th>
-                  <th className="px-3 py-2 font-medium">Kind</th>
-                  <th className="px-3 py-2 text-right font-medium">Latency</th>
-                  <th className="px-3 py-2 text-right font-medium">
-                    Last check
-                  </th>
-                  <th className="px-3 py-2 text-right font-medium">Interval</th>
-                  <th className="px-3 py-2" />
-                </tr>
-              </thead>
-              <tbody>
+          {monitors === null ? (
+            <p className="text-sm text-muted-foreground">Loading…</p>
+          ) : rows.length === 0 ? (
+            <Card>
+              <CardContent className="flex flex-col items-center gap-3 py-10 text-center text-sm text-muted-foreground">
+                <span>
+                  No monitors yet. Add an IP, hostname, or URL to start probing
+                  it.
+                </span>
+                <Button variant="outline" size="sm" onClick={openCreate}>
+                  <Plus />
+                  Add monitor
+                </Button>
+              </CardContent>
+            </Card>
+          ) : filtered.length === 0 ? (
+            <Card>
+              <CardContent className="flex flex-col items-center gap-2 py-10 text-center text-sm text-muted-foreground">
+                <span>No monitors match this filter.</span>
+                {hasFilters && (
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    onClick={() => {
+                      setStatus("all")
+                      setTag(null)
+                      setQuery("")
+                    }}
+                  >
+                    Clear filters
+                  </Button>
+                )}
+              </CardContent>
+            </Card>
+          ) : (
+            <>
+              <div className="hidden overflow-x-auto md:block">
+                <table className="w-full min-w-190 text-sm">
+                  <thead>
+                    <tr className="border-b border-border text-left text-xs text-muted-foreground">
+                      <th className="px-3 py-2 font-medium">Status</th>
+                      <th className="px-3 py-2 font-medium">Monitor</th>
+                      <th className="px-3 py-2 font-medium">Kind</th>
+                      <th className="px-3 py-2 text-right font-medium">
+                        Latency
+                      </th>
+                      <th className="px-3 py-2 text-right font-medium">
+                        Last check
+                      </th>
+                      <th className="px-3 py-2 text-right font-medium">
+                        Interval
+                      </th>
+                      <th className="px-3 py-2" />
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {filtered.map((m) => {
+                      const s = monitorStatus(m)
+                      return (
+                        <tr
+                          key={m.id}
+                          className="border-b border-border/50 last:border-0"
+                        >
+                          <td className="px-3 py-2">
+                            <span className="flex items-center gap-1.5">
+                              <span
+                                className={cn(
+                                  "size-1.5 shrink-0 rounded-full",
+                                  statusDotClass(s)
+                                )}
+                              />
+                              <span
+                                className={cn("text-xs", statusTextClass(s))}
+                              >
+                                {STATUS_LABEL[s]}
+                              </span>
+                            </span>
+                          </td>
+                          <td className="px-3 py-2">
+                            <Link
+                              to={`/monitors/${m.id}`}
+                              className="block max-w-80 truncate font-medium hover:underline"
+                            >
+                              {m.name}
+                            </Link>
+                            <span className="block max-w-80 truncate font-mono text-[11px] text-muted-foreground">
+                              {targetLabel(m)}
+                            </span>
+                            {m.last_error &&
+                              (s === "down" || s === "degraded") && (
+                                <span
+                                  className="block max-w-80 truncate text-[11px] text-red-600 dark:text-red-400"
+                                  title={m.last_error}
+                                >
+                                  {m.last_error}
+                                </span>
+                              )}
+                          </td>
+                          <td className="px-3 py-2 text-xs text-muted-foreground">
+                            {kindLabel(m.kind)}
+                          </td>
+                          <td className="px-3 py-2 text-right tabular-nums">
+                            {formatLatency(m.last_latency_ms)}
+                          </td>
+                          <td className="px-3 py-2 text-right text-xs text-muted-foreground">
+                            {m.last_checked > 0
+                              ? timeAgo(m.last_checked)
+                              : "never"}
+                          </td>
+                          <td className="px-3 py-2 text-right text-xs text-muted-foreground tabular-nums">
+                            {m.interval_seconds}s
+                          </td>
+                          <td className="px-3 py-2">
+                            <div className="flex items-center justify-end gap-1">
+                              <Button
+                                variant="outline"
+                                size="sm"
+                                onClick={() => check(m)}
+                                disabled={checking === m.id}
+                              >
+                                <RefreshCw
+                                  className={cn(
+                                    checking === m.id && "animate-spin"
+                                  )}
+                                />
+                                Check
+                              </Button>
+                              <Button
+                                variant="ghost"
+                                size="icon-sm"
+                                onClick={() => openEdit(m)}
+                                aria-label={`Edit ${m.name}`}
+                              >
+                                <Pencil />
+                              </Button>
+                              <Button
+                                variant="ghost"
+                                size="icon-sm"
+                                onClick={() => remove(m)}
+                                aria-label={`Delete ${m.name}`}
+                              >
+                                <Trash2 />
+                              </Button>
+                            </div>
+                          </td>
+                        </tr>
+                      )
+                    })}
+                  </tbody>
+                </table>
+              </div>
+
+              {/* Phones: one card per monitor, same data and actions. */}
+              <div className="flex flex-col gap-2 md:hidden">
                 {filtered.map((m) => {
                   const s = monitorStatus(m)
                   return (
-                    <tr
+                    <div
                       key={m.id}
-                      className="border-b border-border/50 last:border-0"
+                      className="border border-border bg-card p-3"
                     >
-                      <td className="px-3 py-2">
-                        <span className="flex items-center gap-1.5">
-                          <span
-                            className={cn(
-                              "size-1.5 shrink-0 rounded-full",
-                              statusDotClass(s)
+                      <div className="flex items-start gap-2">
+                        <span
+                          className={cn(
+                            "mt-1.5 size-1.5 shrink-0 rounded-full",
+                            statusDotClass(s)
+                          )}
+                        />
+                        <div className="min-w-0 flex-1">
+                          <Link
+                            to={`/monitors/${m.id}`}
+                            className="block truncate text-sm font-medium"
+                          >
+                            {m.name}
+                          </Link>
+                          <span className="block truncate font-mono text-[11px] text-muted-foreground">
+                            {targetLabel(m)}
+                          </span>
+                          {m.last_error &&
+                            (s === "down" || s === "degraded") && (
+                              <span className="mt-0.5 block truncate text-[11px] text-red-600 dark:text-red-400">
+                                {m.last_error}
+                              </span>
                             )}
-                          />
-                          <span className={cn("text-xs", statusTextClass(s))}>
-                            {STATUS_LABEL[s]}
-                          </span>
-                        </span>
-                      </td>
-                      <td className="px-3 py-2">
-                        <Link
-                          to={`/monitors/${m.id}`}
-                          className="block max-w-80 truncate font-medium hover:underline"
-                        >
-                          {m.name}
-                        </Link>
-                        <span className="block max-w-80 truncate font-mono text-[11px] text-muted-foreground">
-                          {targetLabel(m)}
-                        </span>
-                        {m.last_error && (s === "down" || s === "degraded") && (
-                          <span
-                            className="block max-w-80 truncate text-[11px] text-red-600 dark:text-red-400"
-                            title={m.last_error}
-                          >
-                            {m.last_error}
-                          </span>
-                        )}
-                      </td>
-                      <td className="px-3 py-2 text-xs text-muted-foreground">
-                        {kindLabel(m.kind)}
-                      </td>
-                      <td className="px-3 py-2 text-right tabular-nums">
-                        {formatLatency(m.last_latency_ms)}
-                      </td>
-                      <td className="px-3 py-2 text-right text-xs text-muted-foreground">
-                        {m.last_checked > 0 ? timeAgo(m.last_checked) : "never"}
-                      </td>
-                      <td className="px-3 py-2 text-right text-xs text-muted-foreground tabular-nums">
-                        {m.interval_seconds}s
-                      </td>
-                      <td className="px-3 py-2">
-                        <div className="flex items-center justify-end gap-1">
-                          <Button
-                            variant="outline"
-                            size="sm"
-                            onClick={() => check(m)}
-                            disabled={checking === m.id}
-                          >
-                            <RefreshCw
-                              className={cn(
-                                checking === m.id && "animate-spin"
-                              )}
-                            />
-                            Check
-                          </Button>
-                          <Button
-                            variant="ghost"
-                            size="icon-sm"
-                            onClick={() => openEdit(m)}
-                            aria-label={`Edit ${m.name}`}
-                          >
-                            <Pencil />
-                          </Button>
-                          <Button
-                            variant="ghost"
-                            size="icon-sm"
-                            onClick={() => remove(m)}
-                            aria-label={`Delete ${m.name}`}
-                          >
-                            <Trash2 />
-                          </Button>
                         </div>
-                      </td>
-                    </tr>
+                        <span
+                          className={cn("shrink-0 text-xs", statusTextClass(s))}
+                        >
+                          {STATUS_LABEL[s]}
+                        </span>
+                      </div>
+                      <div className="mt-2 flex items-center gap-3 text-[11px] text-muted-foreground tabular-nums">
+                        <span>{kindLabel(m.kind)}</span>
+                        <span>{formatLatency(m.last_latency_ms)}</span>
+                        <span>
+                          {m.last_checked > 0
+                            ? timeAgo(m.last_checked)
+                            : "never"}
+                        </span>
+                        <span>{m.interval_seconds}s</span>
+                      </div>
+                      <div className="mt-2 flex items-center gap-1">
+                        <Button
+                          variant="outline"
+                          size="xs"
+                          onClick={() => check(m)}
+                          disabled={checking === m.id}
+                        >
+                          <RefreshCw
+                            className={cn(checking === m.id && "animate-spin")}
+                          />
+                          Check
+                        </Button>
+                        <Button
+                          variant="ghost"
+                          size="xs"
+                          onClick={() => openEdit(m)}
+                        >
+                          <Pencil />
+                          Edit
+                        </Button>
+                        <Button
+                          variant="ghost"
+                          size="icon-xs"
+                          onClick={() => remove(m)}
+                          aria-label={`Delete ${m.name}`}
+                        >
+                          <Trash2 />
+                        </Button>
+                      </div>
+                    </div>
                   )
                 })}
-              </tbody>
-            </table>
-          </div>
-
-          {/* Phones: one card per monitor, same data and actions. */}
-          <div className="flex flex-col gap-2 md:hidden">
-            {filtered.map((m) => {
-              const s = monitorStatus(m)
-              return (
-                <div key={m.id} className="border border-border bg-card p-3">
-                  <div className="flex items-start gap-2">
-                    <span
-                      className={cn(
-                        "mt-1.5 size-1.5 shrink-0 rounded-full",
-                        statusDotClass(s)
-                      )}
-                    />
-                    <div className="min-w-0 flex-1">
-                      <Link
-                        to={`/monitors/${m.id}`}
-                        className="block truncate text-sm font-medium"
-                      >
-                        {m.name}
-                      </Link>
-                      <span className="block truncate font-mono text-[11px] text-muted-foreground">
-                        {targetLabel(m)}
-                      </span>
-                      {m.last_error && (s === "down" || s === "degraded") && (
-                        <span className="mt-0.5 block truncate text-[11px] text-red-600 dark:text-red-400">
-                          {m.last_error}
-                        </span>
-                      )}
-                    </div>
-                    <span
-                      className={cn("shrink-0 text-xs", statusTextClass(s))}
-                    >
-                      {STATUS_LABEL[s]}
-                    </span>
-                  </div>
-                  <div className="mt-2 flex items-center gap-3 text-[11px] text-muted-foreground tabular-nums">
-                    <span>{kindLabel(m.kind)}</span>
-                    <span>{formatLatency(m.last_latency_ms)}</span>
-                    <span>
-                      {m.last_checked > 0 ? timeAgo(m.last_checked) : "never"}
-                    </span>
-                    <span>{m.interval_seconds}s</span>
-                  </div>
-                  <div className="mt-2 flex items-center gap-1">
-                    <Button
-                      variant="outline"
-                      size="xs"
-                      onClick={() => check(m)}
-                      disabled={checking === m.id}
-                    >
-                      <RefreshCw
-                        className={cn(checking === m.id && "animate-spin")}
-                      />
-                      Check
-                    </Button>
-                    <Button
-                      variant="ghost"
-                      size="xs"
-                      onClick={() => openEdit(m)}
-                    >
-                      <Pencil />
-                      Edit
-                    </Button>
-                    <Button
-                      variant="ghost"
-                      size="icon-xs"
-                      onClick={() => remove(m)}
-                      aria-label={`Delete ${m.name}`}
-                    >
-                      <Trash2 />
-                    </Button>
-                  </div>
-                </div>
-              )
-            })}
-          </div>
+              </div>
+            </>
+          )}
         </>
       )}
 
@@ -556,6 +647,109 @@ export function MonitorsPage() {
           </AlertDialogFooter>
         </AlertDialogContent>
       </AlertDialog>
+    </div>
+  )
+}
+
+// DeletedMonitors lists soft-deleted monitors. They are inert (never probed);
+// what is shown is the configuration and the last state they were in, so an
+// operator can tell what a monitor was before restoring it.
+function DeletedMonitors({
+  monitors,
+  restoring,
+  onRestore,
+}: {
+  monitors: Monitor[] | null
+  restoring: number | null
+  onRestore: (m: Monitor) => void
+}) {
+  if (monitors === null) {
+    return <p className="text-sm text-muted-foreground">Loading…</p>
+  }
+  if (monitors.length === 0) {
+    return (
+      <Card>
+        <CardContent className="py-10 text-center text-sm text-muted-foreground">
+          No deleted monitors. Deleting a monitor moves it here instead of
+          erasing it.
+        </CardContent>
+      </Card>
+    )
+  }
+  return (
+    <div className="overflow-x-auto">
+      <table className="w-full min-w-160 text-sm">
+        <thead>
+          <tr className="border-b border-border text-left text-xs text-muted-foreground">
+            <th className="px-3 py-2 font-medium">Monitor</th>
+            <th className="px-3 py-2 font-medium">Kind</th>
+            <th className="px-3 py-2 font-medium">Last state</th>
+            <th className="px-3 py-2 font-medium">Deleted</th>
+            <th className="px-3 py-2" />
+          </tr>
+        </thead>
+        <tbody>
+          {monitors.map((m) => (
+            <tr
+              key={m.id}
+              className="border-b border-border/50 align-top last:border-0"
+            >
+              <td className="px-3 py-2">
+                <span className="block max-w-80 truncate font-medium">
+                  {m.name}
+                </span>
+                <span className="block max-w-80 truncate font-mono text-[11px] text-muted-foreground">
+                  {targetLabel(m)}
+                </span>
+                {m.tags?.length > 0 && (
+                  <span className="block text-[11px] text-muted-foreground">
+                    {m.tags.join(", ")}
+                  </span>
+                )}
+              </td>
+              <td className="px-3 py-2 text-xs text-muted-foreground">
+                {kindLabel(m.kind)}
+              </td>
+              <td className="px-3 py-2 text-xs text-muted-foreground">
+                {m.last_checked > 0
+                  ? `${m.down ? "Down" : m.last_ok ? "Up" : "Failed"} · ${timeAgo(m.last_checked)}`
+                  : "Never checked"}
+                {m.last_error && (
+                  <span
+                    className="block max-w-64 truncate text-[11px]"
+                    title={m.last_error}
+                  >
+                    {m.last_error}
+                  </span>
+                )}
+              </td>
+              <td className="px-3 py-2 text-xs whitespace-nowrap text-muted-foreground">
+                {m.deleted_at ? (
+                  <>
+                    <span className="block">{timeAgo(m.deleted_at)}</span>
+                    <span className="block text-[11px]">
+                      {formatDateTime(m.deleted_at)}
+                    </span>
+                  </>
+                ) : (
+                  "—"
+                )}
+              </td>
+              <td className="px-3 py-2 text-right">
+                <Button
+                  variant="outline"
+                  size="sm"
+                  onClick={() => onRestore(m)}
+                  disabled={restoring === m.id}
+                >
+                  <RotateCcw />
+                  {restoring === m.id ? "Restoring…" : "Restore"}
+                </Button>
+              </td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
     </div>
   )
 }

@@ -56,6 +56,7 @@ the server log.
 | Monitor | `failure_threshold` consecutive probe failures | `edge is DOWN` | High / red |
 | Monitor | First successful probe after an outage | `edge is UP` | Normal / green |
 | Either | Condition still active when the reminder is due | original title + `(reminder)` / `… is STILL DOWN` | High / red |
+| Admin | Successful dashboard sign-in (or first-run setup) | `argus: admin signed in` | Normal / green |
 
 Details:
 
@@ -68,6 +69,12 @@ Details:
   Without them, monitor state and history still update — only the messages are
   suppressed.
 - A recovery message is sent as soon as the rule clears, with no cooldown.
+- **Sign-in notices** are separate from alert rules: every successful login is
+  announced on each configured channel with the device, IP and time, so an
+  unexpected sign-in is visible within seconds. They need only a webhook URL —
+  `alert.enabled` can stay `false` — and are never rate-limited or batched.
+  Failed attempts are not announced (they would be noise); they appear in the
+  audit log instead. See [Audit log](audit.md).
 
 ## Sending frequency
 

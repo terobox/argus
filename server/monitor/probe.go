@@ -15,12 +15,15 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"os"
 	"strconv"
 	"strings"
 	"syscall"
 	"time"
+
+	"github.com/terobox/argus/server/netguard"
 )
 
 // Probe error kinds. They are stored with each result so the UI can show a
@@ -36,7 +39,10 @@ const (
 	KindRedirect    = "redirect"
 	KindPermission  = "permission"
 	KindInvalid     = "invalid"
-	KindUnknown     = "unknown"
+	// KindBlocked means the target resolved to, or redirected to, a non-public
+	// address (loopback, private, CGNAT, link-local…) that probes may not reach.
+	KindBlocked = "blocked"
+	KindUnknown = "unknown"
 )
 
 // Target is a normalised probe request derived from a stored monitor.
@@ -75,23 +81,52 @@ type Prober interface {
 type HTTPProber struct {
 	secure   *http.Client
 	insecure *http.Client
+	// tcpDialer serves TCP probes (the caller's context sets the deadline) and
+	// httpDialer the connections behind HTTP probes and their redirects. Unless
+	// private targets were explicitly allowed, both refuse non-public addresses
+	// at dial time (see netguard).
+	tcpDialer    *net.Dialer
+	allowPrivate bool
 }
 
-// NewProber returns a Prober suitable for the server's probe runner.
-func NewProber() *HTTPProber {
-	return &HTTPProber{
-		secure:   newHTTPClient(false),
-		insecure: newHTTPClient(true),
+// ProberOption tweaks a prober at construction.
+type ProberOption func(*HTTPProber)
+
+// AllowPrivateTargets lets the prober connect to loopback, private and other
+// non-public addresses. The server never uses it: it exists so tests can probe
+// httptest servers and listeners on 127.0.0.1.
+func AllowPrivateTargets() ProberOption {
+	return func(p *HTTPProber) { p.allowPrivate = true }
+}
+
+// NewProber returns a Prober suitable for the server's probe runner. By default
+// it refuses to connect to any non-public address, whatever the stored target
+// says: the check happens on the resolved address at dial time, so it also
+// covers DNS rebinding, redirects, and monitors saved before the rule existed.
+func NewProber(opts ...ProberOption) *HTTPProber {
+	p := &HTTPProber{}
+	for _, o := range opts {
+		o(p)
 	}
+	httpDialer := &net.Dialer{
+		Timeout:   5 * time.Second,
+		KeepAlive: 30 * time.Second,
+	}
+	p.tcpDialer = &net.Dialer{}
+	if !p.allowPrivate {
+		httpDialer.Control = netguard.Control
+		p.tcpDialer.Control = netguard.Control
+	}
+	p.secure = newHTTPClient(false, httpDialer)
+	p.insecure = newHTTPClient(true, httpDialer)
+	return p
 }
 
-func newHTTPClient(insecureTLS bool) *http.Client {
+func newHTTPClient(insecureTLS bool, dialer *net.Dialer) *http.Client {
 	tr := &http.Transport{
-		Proxy: http.ProxyFromEnvironment,
-		DialContext: (&net.Dialer{
-			Timeout:   5 * time.Second,
-			KeepAlive: 30 * time.Second,
-		}).DialContext,
+		// No Proxy: a probe checks direct reachability, and a proxy would make
+		// the real destination invisible to the dial-time address check.
+		DialContext:         dialer.DialContext,
 		ForceAttemptHTTP2:   true,
 		MaxIdleConns:        32,
 		MaxIdleConnsPerHost: 4,
@@ -211,7 +246,7 @@ func (p *HTTPProber) probeTCP(ctx context.Context, t Target) Result {
 	}
 	addr := net.JoinHostPort(t.Host, strconv.Itoa(t.Port))
 	start := time.Now()
-	conn, err := (&net.Dialer{}).DialContext(ctx, "tcp", addr)
+	conn, err := p.tcpDialer.DialContext(ctx, "tcp", addr)
 	if err != nil {
 		kind, msg := classifyError(err)
 		return failResult(kind, msg)
@@ -238,6 +273,13 @@ func (p *HTTPProber) probeICMP(ctx context.Context, t Target, timeout time.Durat
 		return failResult(KindDNS, "DNS lookup returned no IPv4 address")
 	}
 	dst := ips[0]
+	if !p.allowPrivate {
+		if a, ok := netip.AddrFromSlice(dst); ok {
+			if err := netguard.Check(a); err != nil {
+				return failResult(KindBlocked, err.Error())
+			}
+		}
+	}
 
 	conn, err := net.ListenPacket("ip4:icmp", "0.0.0.0")
 	if err != nil {
@@ -420,6 +462,10 @@ func classifyError(err error) (kind, msg string) {
 		return KindUnreachable, "host or network unreachable"
 	case errors.Is(err, errTooManyRedirects):
 		return KindRedirect, err.Error()
+	}
+	var blocked *netguard.BlockedError
+	if errors.As(err, &blocked) {
+		return KindBlocked, blocked.Error()
 	}
 
 	var (

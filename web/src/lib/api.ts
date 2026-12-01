@@ -149,6 +149,8 @@ export interface Monitor {
   down_since?: number
   created_at: number
   updated_at: number
+  // deleted_at is set only for monitors on the deleted list.
+  deleted_at?: number
 }
 
 // MonitorInput is the create/update body. PATCH replaces the whole monitor.
@@ -219,6 +221,49 @@ export interface MonitorCheckRow {
   status_code?: number
   error_kind?: string
   error?: string
+}
+
+// --- Audit log and sessions (mirror server/api/audit.go). ---
+
+export type DeviceKind = "desktop" | "mobile" | "tablet" | "script" | "unknown"
+
+// DeviceInfo is the server's summary of a User-Agent, e.g. "Chrome 157 · macOS".
+export interface DeviceInfo {
+  label: string
+  browser: string
+  os: string
+  kind: DeviceKind
+}
+
+export interface AuditEntry {
+  id: number
+  ts: number
+  actor: string
+  action: string
+  target: string
+  detail: string
+  ok: boolean
+  ip: string
+  device: DeviceInfo
+  session_id: string
+  // current is true when the entry came from the session viewing the log.
+  current: boolean
+}
+
+export interface AuditPage {
+  entries: AuditEntry[]
+  // next_before is the cursor for the next (older) page; 0 when exhausted.
+  next_before: number
+}
+
+export interface SessionInfo {
+  id: string
+  username: string
+  ip: string
+  device: DeviceInfo
+  created_at: number
+  expires_at: number
+  current: boolean
 }
 
 // refreshCsrf fetches a fresh CSRF token from /me. Deduplicates concurrent
@@ -335,7 +380,12 @@ export const api = {
     ),
 
   // Availability monitors.
-  listMonitors: () => request<Monitor[]>("/api/v1/monitors"),
+  // listMonitors returns live monitors, or the soft-deleted ones when
+  // deleted is true.
+  listMonitors: (deleted = false) =>
+    request<Monitor[]>(`/api/v1/monitors${deleted ? "?deleted=1" : ""}`),
+  restoreMonitor: (id: number) =>
+    request<Monitor>(`/api/v1/monitors/${id}/restore`, { method: "POST" }),
   getMonitor: (id: number) => request<Monitor>(`/api/v1/monitors/${id}`),
   createMonitor: (input: MonitorInput) =>
     request<Monitor>("/api/v1/monitors", { method: "POST", body: input }),
@@ -362,4 +412,25 @@ export const api = {
   // Notifications.
   testNotification: () =>
     request<{ sent: boolean }>("/api/v1/alerts/test", { method: "POST" }),
+
+  // changePassword changes the signed-in admin's password. The server signs out
+  // every other session and reports how many.
+  changePassword: (currentPassword: string, newPassword: string) =>
+    request<{ revoked_sessions: number }>("/api/v1/auth/password", {
+      method: "POST",
+      body: { current_password: currentPassword, new_password: newPassword },
+    }),
+
+  // Audit log and sessions.
+  listAudit: (before = 0, limit = 100) =>
+    request<AuditPage>(
+      `/api/v1/audit?limit=${limit}${before > 0 ? `&before=${before}` : ""}`
+    ),
+  listSessions: () => request<SessionInfo[]>("/api/v1/sessions"),
+  revokeSession: (id: string) =>
+    request<void>(`/api/v1/sessions/${encodeURIComponent(id)}`, {
+      method: "DELETE",
+    }),
+  revokeOtherSessions: () =>
+    request<{ revoked: number }>("/api/v1/sessions", { method: "DELETE" }),
 }

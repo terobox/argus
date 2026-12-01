@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
+	"time"
 )
 
 // Monitor kinds. They mirror the probe types implemented in server/monitor.
@@ -45,13 +46,17 @@ type Monitor struct {
 
 	CreatedAt int64
 	UpdatedAt int64
+	// DeletedAt is 0 for a live monitor, or the unix time it was moved to the
+	// deleted list. Deleted monitors are never probed and are hidden from every
+	// read except ListDeletedMonitors and GetMonitorAny.
+	DeletedAt int64
 }
 
 // monitorColumns lists the monitors columns in the order scanMonitor expects.
 const monitorColumns = `id, name, kind, target, port, scheme, path, expected_status,
 	insecure_tls, interval_seconds, timeout_seconds, enabled, tags,
 	last_checked, last_ok, last_latency_ms, last_status_code, last_error_kind,
-	last_error, fail_streak, down, down_since, created_at, updated_at`
+	last_error, fail_streak, down, down_since, created_at, updated_at, deleted_at`
 
 // scanMonitor reads one monitor row in monitorColumns order.
 func scanMonitor(sc scanner) (Monitor, error) {
@@ -67,7 +72,7 @@ func scanMonitor(sc scanner) (Monitor, error) {
 		&m.ExpectedStatus, &insecure, &m.IntervalSeconds, &m.TimeoutSeconds,
 		&enabled, &tags, &m.LastChecked, &lastOK, &lastLatency, &lastStatusCode,
 		&m.LastErrorKind, &m.LastError, &m.FailStreak, &down, &m.DownSince,
-		&m.CreatedAt, &m.UpdatedAt,
+		&m.CreatedAt, &m.UpdatedAt, &m.DeletedAt,
 	)
 	if err != nil {
 		return Monitor{}, err
@@ -126,7 +131,7 @@ func (s *Store) UpdateMonitor(ctx context.Context, m Monitor) (bool, error) {
 			name = ?, kind = ?, target = ?, port = ?, scheme = ?, path = ?,
 			expected_status = ?, insecure_tls = ?, interval_seconds = ?,
 			timeout_seconds = ?, enabled = ?, tags = ?, updated_at = ?
-		WHERE id = ?`,
+		WHERE id = ? AND deleted_at = 0`,
 		m.Name, m.Kind, m.Target, m.Port, m.Scheme, m.Path, m.ExpectedStatus,
 		boolInt(m.InsecureTLS), m.IntervalSeconds, m.TimeoutSeconds,
 		boolInt(m.Enabled), string(tags), m.UpdatedAt, m.ID)
@@ -140,34 +145,54 @@ func (s *Store) UpdateMonitor(ctx context.Context, m Monitor) (bool, error) {
 	return n > 0, nil
 }
 
-// DeleteMonitor removes a monitor together with its history. A soft delete was
-// not chosen because the UI exposes an explicit, confirmed delete and a stale
-// monitor definition has no value.
+// DeleteMonitor soft-deletes a monitor: it stops being probed and disappears
+// from the monitor list, but its configuration and history are kept so it can be
+// reviewed on the deleted list and restored. Deleting a monitor that is already
+// deleted, or does not exist, is a no-op.
 func (s *Store) DeleteMonitor(ctx context.Context, id int64) error {
-	tx, err := s.db.BeginTx(ctx, nil)
-	if err != nil {
-		return fmt.Errorf("delete monitor: %w", err)
-	}
-	defer tx.Rollback()
-	for _, stmt := range []string{
-		`DELETE FROM monitor_results WHERE monitor_id = ?`,
-		`DELETE FROM monitor_incidents WHERE monitor_id = ?`,
-		`DELETE FROM monitors WHERE id = ?`,
-	} {
-		if _, err := tx.ExecContext(ctx, stmt, id); err != nil {
-			return fmt.Errorf("delete monitor: %w", err)
-		}
-	}
-	if err := tx.Commit(); err != nil {
+	now := time.Now().Unix()
+	if _, err := s.db.ExecContext(ctx,
+		`UPDATE monitors SET deleted_at = ?, updated_at = ? WHERE id = ? AND deleted_at = 0`,
+		now, now, id); err != nil {
 		return fmt.Errorf("delete monitor: %w", err)
 	}
 	return nil
 }
 
-// GetMonitor returns one monitor, or ok=false if it does not exist.
+// RestoreMonitor brings a soft-deleted monitor back and reports whether one was
+// restored (false when the id is unknown or the monitor is not deleted).
+func (s *Store) RestoreMonitor(ctx context.Context, id int64) (bool, error) {
+	res, err := s.db.ExecContext(ctx,
+		`UPDATE monitors SET deleted_at = 0, updated_at = ? WHERE id = ? AND deleted_at != 0`,
+		time.Now().Unix(), id)
+	if err != nil {
+		return false, fmt.Errorf("restore monitor: %w", err)
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return false, fmt.Errorf("restore monitor: %w", err)
+	}
+	return n > 0, nil
+}
+
+// GetMonitor returns one live monitor, or ok=false if it does not exist or has
+// been deleted.
 func (s *Store) GetMonitor(ctx context.Context, id int64) (Monitor, bool, error) {
-	m, err := scanMonitor(s.db.QueryRowContext(ctx,
-		`SELECT `+monitorColumns+` FROM monitors WHERE id = ?`, id))
+	return s.getMonitor(ctx, id, false)
+}
+
+// GetMonitorAny is GetMonitor including soft-deleted monitors. Restore needs it
+// to inspect the monitor it is about to bring back.
+func (s *Store) GetMonitorAny(ctx context.Context, id int64) (Monitor, bool, error) {
+	return s.getMonitor(ctx, id, true)
+}
+
+func (s *Store) getMonitor(ctx context.Context, id int64, includeDeleted bool) (Monitor, bool, error) {
+	q := `SELECT ` + monitorColumns + ` FROM monitors WHERE id = ?`
+	if !includeDeleted {
+		q += ` AND deleted_at = 0`
+	}
+	m, err := scanMonitor(s.db.QueryRowContext(ctx, q, id))
 	if err == sql.ErrNoRows {
 		return Monitor{}, false, nil
 	}
@@ -177,11 +202,21 @@ func (s *Store) GetMonitor(ctx context.Context, id int64) (Monitor, bool, error)
 	return m, true, nil
 }
 
-// ListMonitors returns every monitor ordered by name then id, so the dashboard
-// order is stable across reloads.
+// ListMonitors returns every live monitor ordered by name then id, so the
+// dashboard order is stable across reloads. Deleted monitors are excluded, which
+// also keeps them out of the probe schedule.
 func (s *Store) ListMonitors(ctx context.Context) ([]Monitor, error) {
-	rows, err := s.db.QueryContext(ctx,
-		`SELECT `+monitorColumns+` FROM monitors ORDER BY name COLLATE NOCASE, id`)
+	return s.listMonitors(ctx, `WHERE deleted_at = 0 ORDER BY name COLLATE NOCASE, id`)
+}
+
+// ListDeletedMonitors returns the soft-deleted monitors, most recently deleted
+// first.
+func (s *Store) ListDeletedMonitors(ctx context.Context) ([]Monitor, error) {
+	return s.listMonitors(ctx, `WHERE deleted_at != 0 ORDER BY deleted_at DESC, id DESC`)
+}
+
+func (s *Store) listMonitors(ctx context.Context, tail string) ([]Monitor, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT `+monitorColumns+` FROM monitors `+tail)
 	if err != nil {
 		return nil, fmt.Errorf("list monitors: %w", err)
 	}
@@ -244,7 +279,7 @@ func (s *Store) RecordMonitorResult(ctx context.Context, r MonitorResult, thresh
 		downSince  int64
 	)
 	err = tx.QueryRowContext(ctx,
-		`SELECT fail_streak, down, down_since FROM monitors WHERE id = ?`, r.MonitorID).
+		`SELECT fail_streak, down, down_since FROM monitors WHERE id = ? AND deleted_at = 0`, r.MonitorID).
 		Scan(&failStreak, &down, &downSince)
 	if err == sql.ErrNoRows {
 		return MonitorTransition{}, nil

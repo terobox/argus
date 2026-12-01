@@ -23,6 +23,8 @@ var migrations = []string{
 	indexMonitorResultsTS,
 	schemaMonitorIncidents,
 	indexMonitorIncidentsMonitor,
+	schemaAuditLog,
+	indexAuditLogTS,
 }
 
 // schemaNodes stores the registered agents and their hashed tokens. The
@@ -225,3 +227,26 @@ CREATE TABLE IF NOT EXISTS monitor_incidents (
 const indexMonitorIncidentsMonitor = `
 CREATE INDEX IF NOT EXISTS idx_monitor_incidents_monitor ON monitor_incidents(monitor_id, started_at);
 `
+
+// schemaAuditLog is the append-only record of admin activity: logins (including
+// failed attempts), logouts, and every mutation made through the admin API. ip
+// and user_agent identify the device; session_id is the short id of the session
+// that performed the action (empty for unauthenticated events such as a failed
+// login). ok is 0 for a rejected or failed attempt.
+const schemaAuditLog = `
+CREATE TABLE IF NOT EXISTS audit_log (
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    ts         INTEGER NOT NULL,
+    actor      TEXT    NOT NULL DEFAULT '',
+    action     TEXT    NOT NULL,
+    target     TEXT    NOT NULL DEFAULT '',
+    detail     TEXT    NOT NULL DEFAULT '',
+    ip         TEXT    NOT NULL DEFAULT '',
+    user_agent TEXT    NOT NULL DEFAULT '',
+    session_id TEXT    NOT NULL DEFAULT '',
+    ok         INTEGER NOT NULL DEFAULT 1
+);
+`
+
+// indexAuditLogTS serves the newest-first listing and the retention delete.
+const indexAuditLogTS = `CREATE INDEX IF NOT EXISTS idx_audit_log_ts ON audit_log (ts DESC, id DESC);`

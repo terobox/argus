@@ -78,8 +78,9 @@ func TestMonitorCRUD(t *testing.T) {
 	if _, ok, err := s.GetMonitor(ctx, id); err != nil || ok {
 		t.Fatalf("deleted monitor still visible: ok=%v err=%v", ok, err)
 	}
-	if rows, err := s.QueryMonitorResults(ctx, id, 0, 1000, 10); err != nil || len(rows) != 0 {
-		t.Fatalf("results not deleted: n=%d err=%v", len(rows), err)
+	// A soft delete keeps the history so the monitor can be reviewed or restored.
+	if rows, err := s.QueryMonitorResults(ctx, id, 0, 1000, 10); err != nil || len(rows) == 0 {
+		t.Fatalf("results should survive a soft delete: n=%d err=%v", len(rows), err)
 	}
 }
 
@@ -319,3 +320,78 @@ func TestDeleteMonitorHistoryBefore(t *testing.T) {
 }
 
 func int64Ptr(v int64) *int64 { return &v }
+
+func TestMonitorSoftDeleteAndRestore(t *testing.T) {
+	ctx := context.Background()
+	s := newStore(t)
+
+	keep, err := s.CreateMonitor(ctx, testMonitor("keep"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	gone, err := s.CreateMonitor(ctx, testMonitor("gone"))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if err := s.DeleteMonitor(ctx, gone); err != nil {
+		t.Fatal(err)
+	}
+
+	live, _ := s.ListMonitors(ctx)
+	if len(live) != 1 || live[0].ID != keep {
+		t.Fatalf("live list = %+v, want only %d", live, keep)
+	}
+	deleted, err := s.ListDeletedMonitors(ctx)
+	if err != nil || len(deleted) != 1 || deleted[0].ID != gone || deleted[0].DeletedAt == 0 {
+		t.Fatalf("deleted list = %+v, err %v", deleted, err)
+	}
+	if _, ok, _ := s.GetMonitor(ctx, gone); ok {
+		t.Fatal("GetMonitor returned a deleted monitor")
+	}
+	if m, ok, _ := s.GetMonitorAny(ctx, gone); !ok || m.DeletedAt == 0 {
+		t.Fatalf("GetMonitorAny = %+v ok=%v, want the deleted monitor", m, ok)
+	}
+
+	// A deleted monitor cannot be edited and does not accumulate results.
+	upd := testMonitor("renamed")
+	upd.ID = gone
+	if changed, err := s.UpdateMonitor(ctx, upd); err != nil || changed {
+		t.Fatalf("update of deleted monitor: changed=%v err=%v, want not changed", changed, err)
+	}
+	tr, err := s.RecordMonitorResult(ctx, MonitorResult{MonitorID: gone, TS: 100, OK: false, ErrorKind: "timeout"}, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if tr.Recorded {
+		t.Fatal("a result was recorded for a deleted monitor")
+	}
+
+	// Deleting twice keeps the original deletion time.
+	first := deleted[0].DeletedAt
+	if err := s.DeleteMonitor(ctx, gone); err != nil {
+		t.Fatal(err)
+	}
+	again, _ := s.ListDeletedMonitors(ctx)
+	if again[0].DeletedAt != first {
+		t.Fatalf("second delete moved deleted_at from %d to %d", first, again[0].DeletedAt)
+	}
+
+	// Restore brings it back; restoring a live monitor is a no-op.
+	if ok, err := s.RestoreMonitor(ctx, gone); err != nil || !ok {
+		t.Fatalf("restore = %v, %v", ok, err)
+	}
+	if ok, _ := s.RestoreMonitor(ctx, gone); ok {
+		t.Fatal("restoring a live monitor reported success")
+	}
+	if ok, _ := s.RestoreMonitor(ctx, 9999); ok {
+		t.Fatal("restoring an unknown id reported success")
+	}
+	live, _ = s.ListMonitors(ctx)
+	if len(live) != 2 {
+		t.Fatalf("after restore live = %d, want 2", len(live))
+	}
+	if d, _ := s.ListDeletedMonitors(ctx); len(d) != 0 {
+		t.Fatalf("deleted list not empty after restore: %+v", d)
+	}
+}

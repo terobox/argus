@@ -32,6 +32,13 @@ export function formatDateTime(ts: number): string {
   return `${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`
 }
 
+// formatTimestamp is formatDateTime with seconds, for the audit log where two
+// events in the same minute still need to be told apart.
+export function formatTimestamp(ts: number): string {
+  const d = new Date(ts * 1000)
+  return `${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`
+}
+
 export function timeAgo(ts: number): string {
   const s = Math.max(0, Math.floor(Date.now() / 1000 - ts))
   if (s < 5) return "just now"

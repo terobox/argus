@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
-	"net"
 	"net/http"
 	"strings"
 	"time"
@@ -27,6 +26,11 @@ const (
 	maxUsernameLen   = 64
 	minPasswordBytes = 8
 	maxPasswordBytes = 72
+
+	// minNewPasswordBytes is the minimum length when changing a password from the
+	// dashboard. It is stricter than the first-run minimum: a password that is
+	// being chosen deliberately, usually after a scare, should not be a weak one.
+	minNewPasswordBytes = 12
 )
 
 func validateUsername(username string) error {
@@ -50,6 +54,16 @@ func validatePassword(password string) error {
 	return nil
 }
 
+func validateNewPassword(password string) error {
+	if len(password) < minNewPasswordBytes {
+		return fmt.Errorf("new password must be at least %d characters", minNewPasswordBytes)
+	}
+	if len(password) > maxPasswordBytes {
+		return fmt.Errorf("new password must be at most %d bytes", maxPasswordBytes)
+	}
+	return nil
+}
+
 // Auth bundles login/logout handling, session management, CSRF, and the
 // middleware applied to protected routes.
 type Auth struct {
@@ -60,6 +74,9 @@ type Auth struct {
 	secure    bool
 	ttl       time.Duration
 	dummyHash string
+
+	// loginNotify, when set, is told about every successful sign-in.
+	loginNotify func(LoginEvent)
 }
 
 // New returns an Auth bound to store. secure marks the session cookie Secure
@@ -102,8 +119,12 @@ func (a *Auth) HandleLogin(w http.ResponseWriter, r *http.Request) {
 	}
 	req.Username = strings.TrimSpace(req.Username)
 
-	key := clientIP(r) + "|" + req.Username
+	// The limiter keys on the TCP peer, not the forwarded client address: a
+	// forwarding header is client-controlled and would let an attacker dodge
+	// the limit by rotating it.
+	key := peerIP(r) + "|" + req.Username
 	if !a.limiter.Allow(key) {
+		a.Record(r, AuditEvent{Actor: req.Username, Action: ActionLogin, Detail: "rate limited", Failed: true})
 		httpError(w, http.StatusTooManyRequests, "too many attempts; try again later")
 		return
 	}
@@ -119,17 +140,32 @@ func (a *Auth) HandleLogin(w http.ResponseWriter, r *http.Request) {
 	if found {
 		hash = admin.PasswordHash
 	}
-	if !CheckPassword(hash, req.Password) {
+	// Always run the comparison (against a dummy hash for unknown users) before
+	// looking at `found`, so response timing does not reveal which users exist.
+	passwordOK := CheckPassword(hash, req.Password)
+	if !found || !passwordOK {
+		detail := "invalid password"
+		if !found {
+			detail = "unknown user"
+		}
+		a.Record(r, AuditEvent{Actor: req.Username, Action: ActionLogin, Detail: detail, Failed: true})
 		httpError(w, http.StatusUnauthorized, "invalid credentials")
 		return
 	}
 
-	token, csrf, err := a.sessions.Create(r.Context(), admin.Username)
+	token, csrf, err := a.sessions.Create(r.Context(), admin.Username,
+		ClientInfo{IP: ClientIP(r), UserAgent: r.UserAgent()})
 	if err != nil {
 		a.logger.Error("create session", "err", err)
 		httpError(w, http.StatusInternalServerError, "internal error")
 		return
 	}
+
+	// Record under the new session's id so the entry can be tied to the device
+	// listed in the session panel.
+	a.Record(r.WithContext(context.WithValue(r.Context(), ctxSessionID, SessionID(token))),
+		AuditEvent{Actor: admin.Username, Action: ActionLogin})
+	a.notifyLogin(r, ActionLogin, admin.Username, "")
 
 	a.setSessionCookie(w, token, int(a.ttl.Seconds()))
 	writeJSON(w, http.StatusOK, map[string]string{"csrf_token": csrf})
@@ -140,6 +176,11 @@ func (a *Auth) HandleLogin(w http.ResponseWriter, r *http.Request) {
 // an attacker, and it must still clear the cookie when the session has expired.
 func (a *Auth) HandleLogout(w http.ResponseWriter, r *http.Request) {
 	if cookie, err := r.Cookie(CookieName); err == nil && cookie.Value != "" {
+		// Resolve the user before revoking so the entry names who signed out.
+		if username, _, ok := a.sessions.Validate(r.Context(), cookie.Value); ok {
+			a.Record(r.WithContext(context.WithValue(r.Context(), ctxSessionID, SessionID(cookie.Value))),
+				AuditEvent{Actor: username, Action: ActionLogout})
+		}
 		a.sessions.Revoke(r.Context(), cookie.Value)
 	}
 	a.setSessionCookie(w, "", -1)
@@ -177,7 +218,7 @@ func (a *Auth) HandleSetupStatus(w http.ResponseWriter, r *http.Request) {
 // once any admin exists: CreateInitialAdmin decides that atomically, which also
 // makes two concurrent first-setup requests safe.
 func (a *Auth) HandleSetup(w http.ResponseWriter, r *http.Request) {
-	if !a.limiter.Allow("setup|" + clientIP(r)) {
+	if !a.limiter.Allow("setup|" + peerIP(r)) {
 		httpError(w, http.StatusTooManyRequests, "too many attempts; try again later")
 		return
 	}
@@ -229,18 +270,113 @@ func (a *Auth) HandleSetup(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	token, csrf, err := a.sessions.Create(r.Context(), req.Username)
+	token, csrf, err := a.sessions.Create(r.Context(), req.Username,
+		ClientInfo{IP: ClientIP(r), UserAgent: r.UserAgent()})
 	if err != nil {
 		// The admin now exists, so the client can simply fall back to login.
 		a.logger.Error("create setup session", "err", err)
+		a.Record(r, AuditEvent{Actor: req.Username, Action: ActionSetup, Detail: "created first admin"})
+		a.notifyLogin(r, ActionSetup, req.Username, "")
 		httpError(w, http.StatusInternalServerError, "internal error")
 		return
 	}
+	a.Record(r.WithContext(context.WithValue(r.Context(), ctxSessionID, SessionID(token))),
+		AuditEvent{Actor: req.Username, Action: ActionSetup, Detail: "created first admin"})
+	a.notifyLogin(r, ActionSetup, req.Username, "")
 	a.setSessionCookie(w, token, int(a.ttl.Seconds()))
 	writeJSON(w, http.StatusOK, map[string]string{
 		"username":   req.Username,
 		"csrf_token": csrf,
 	})
+}
+
+type changePasswordRequest struct {
+	CurrentPassword string `json:"current_password"`
+	NewPassword     string `json:"new_password"`
+}
+
+// HandleChangePassword changes the signed-in admin's password. It must be
+// wrapped by RequireAdmin and RequireCSRF.
+//
+// The current password is required even though the caller already has a session:
+// a stolen session cookie alone must not be enough to take the account over for
+// good. Attempts are rate limited for the same reason, since the endpoint is
+// otherwise an oracle for the current password. On success every other session
+// is signed out — the usual reason to change a password is that someone else may
+// have had access — and the change is audited and announced on the notification
+// channels.
+func (a *Auth) HandleChangePassword(w http.ResponseWriter, r *http.Request) {
+	username := Admin(r.Context())
+	if !a.limiter.Allow("password|" + peerIP(r) + "|" + username) {
+		a.Record(r, AuditEvent{Action: ActionPasswordChange, Detail: "rate limited", Failed: true})
+		httpError(w, http.StatusTooManyRequests, "too many attempts; try again later")
+		return
+	}
+
+	var req changePasswordRequest
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxLoginBodyBytes)).Decode(&req); err != nil {
+		httpError(w, http.StatusBadRequest, "invalid JSON body")
+		return
+	}
+
+	admin, found, err := a.store.GetAdmin(r.Context(), username)
+	if err != nil {
+		a.logger.Error("get admin", "err", err)
+		httpError(w, http.StatusInternalServerError, "internal error")
+		return
+	}
+	hash := a.dummyHash
+	if found {
+		hash = admin.PasswordHash
+	}
+	currentOK := CheckPassword(hash, req.CurrentPassword)
+	if !found || !currentOK {
+		a.Record(r, AuditEvent{Action: ActionPasswordChange, Detail: "wrong current password", Failed: true})
+		// 400 rather than 401/403: the web client treats those as "signed out" or
+		// "stale CSRF token" and would retry, burning the rate limit.
+		httpError(w, http.StatusBadRequest, "current password is incorrect")
+		return
+	}
+	if err := validateNewPassword(req.NewPassword); err != nil {
+		httpError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if req.NewPassword == req.CurrentPassword {
+		httpError(w, http.StatusBadRequest, "new password must be different from the current one")
+		return
+	}
+	if strings.EqualFold(req.NewPassword, username) {
+		httpError(w, http.StatusBadRequest, "new password must not be the username")
+		return
+	}
+
+	newHash, err := HashPassword(req.NewPassword)
+	if err != nil {
+		a.logger.Error("hash new password", "err", err)
+		httpError(w, http.StatusInternalServerError, "internal error")
+		return
+	}
+	updated, err := a.store.UpdateAdminPassword(r.Context(), username, newHash)
+	if err != nil {
+		a.logger.Error("update admin password", "err", err)
+		httpError(w, http.StatusInternalServerError, "internal error")
+		return
+	}
+	if !updated {
+		httpError(w, http.StatusNotFound, "admin not found")
+		return
+	}
+
+	revoked, err := a.sessions.RevokeOthers(r.Context(), CurrentSessionID(r.Context()))
+	if err != nil {
+		// The password is already changed; failing to drop the other sessions is
+		// worth a loud log line but must not report the change as failed.
+		a.logger.Error("password changed but revoking other sessions failed", "user", username, "err", err)
+	}
+	detail := fmt.Sprintf("%d other session(s) signed out", revoked)
+	a.Record(r, AuditEvent{Action: ActionPasswordChange, Detail: detail})
+	a.notifyLogin(r, ActionPasswordChange, username, detail)
+	writeJSON(w, http.StatusOK, map[string]int{"revoked_sessions": revoked})
 }
 
 // Sweep removes expired sessions and stale rate-limit keys. Call periodically.
@@ -297,16 +433,6 @@ func Bootstrap(ctx context.Context, store *storage.Store, username, password str
 	})
 }
 
-func clientIP(r *http.Request) string {
-	// Use the direct peer address; X-Forwarded-For is spoofable and only
-	// trustworthy behind a reverse proxy this server does not assume.
-	host, _, err := net.SplitHostPort(r.RemoteAddr)
-	if err != nil {
-		return r.RemoteAddr
-	}
-	return host
-}
-
 func writeJSON(w http.ResponseWriter, code int, v any) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(code)
@@ -315,4 +441,19 @@ func writeJSON(w http.ResponseWriter, code int, v any) {
 
 func httpError(w http.ResponseWriter, code int, msg string) {
 	http.Error(w, msg, code)
+}
+
+// ListSessions returns the unexpired sessions for the admin session panel.
+func (a *Auth) ListSessions(ctx context.Context) ([]SessionInfo, error) {
+	return a.sessions.List(ctx)
+}
+
+// RevokeSessionID revokes the session with the given public id.
+func (a *Auth) RevokeSessionID(ctx context.Context, id string) (bool, error) {
+	return a.sessions.RevokeID(ctx, id)
+}
+
+// RevokeOtherSessions revokes every session except keepID (the caller's own).
+func (a *Auth) RevokeOtherSessions(ctx context.Context, keepID string) (int, error) {
+	return a.sessions.RevokeOthers(ctx, keepID)
 }

@@ -9,6 +9,7 @@ import { MonitorsPage } from "@/pages/monitors"
 import { MonitorPage } from "@/pages/monitor"
 import { NodePage } from "@/pages/node"
 import { SettingsPage } from "@/pages/settings"
+import { AuditPage } from "@/pages/audit"
 
 function RequireAuth({ children }: { children: ReactNode }) {
   const { username, setupRequired, loading } = useAuth()
@@ -42,6 +43,7 @@ export function App() {
             <Route path="/nodes/:id" element={<NodePage />} />
             <Route path="/monitors" element={<MonitorsPage />} />
             <Route path="/monitors/:id" element={<MonitorPage />} />
+            <Route path="/audit" element={<AuditPage />} />
             <Route path="/settings" element={<SettingsPage />} />
           </Route>
           <Route path="*" element={<Navigate to="/" replace />} />

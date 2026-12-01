@@ -97,6 +97,14 @@ func runServer(configPath string) error {
 	// Build the channels once: the evaluator delivers alerts through them and the
 	// API exposes the same sender for the "send test notification" button.
 	sender := buildSender(cfg.Alert)
+	// Every successful sign-in is announced on the same channels, independently of
+	// the alert rules: it works whenever a webhook is configured, even with
+	// alerting switched off.
+	if sender != nil {
+		authSvc.SetLoginNotifier(auth.NewLoginNotifier(func(ctx context.Context, title, message string) error {
+			return sender.Notify(ctx, title, message, alert.PriorityNormal)
+		}, slog.Default()))
+	}
 	srv := api.New(store, slog.Default(), authSvc, buildAlerts(store, cfg.Alert, sender, slog.Default()))
 	srv.SetNotifier(sender)
 	hs := &http.Server{

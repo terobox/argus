@@ -37,3 +37,4 @@ standalone Go binaries; the dashboard is a separately deployed web app.
 - [指标字典](docs/metrics.md) — 每个采集指标的含义与语义
 - [可用性监控](docs/monitors.md) — IP / TCP / 域名的定时探测、状态判定、历史与告警
 - [通知](docs/notifications.md) — ntfy / Discord 渠道、触发条件与指数退避发送频率
+- [审计日志](docs/audit.md) — 管理员登录与操作留痕、会话管理、登录通知与真实 IP 配置

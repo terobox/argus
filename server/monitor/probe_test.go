@@ -47,7 +47,7 @@ func TestProbeHTTP(t *testing.T) {
 		}
 	}))
 	defer srv.Close()
-	p := NewProber()
+	p := NewProber(AllowPrivateTargets())
 	ctx := context.Background()
 
 	t.Run("200 matches expected", func(t *testing.T) {
@@ -108,7 +108,7 @@ func TestProbeRedirectLimit(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	res := NewProber().Probe(context.Background(), targetFor(t, srv, "/loop", 200))
+	res := NewProber(AllowPrivateTargets()).Probe(context.Background(), targetFor(t, srv, "/loop", 200))
 	if res.OK || res.Kind != KindRedirect {
 		t.Fatalf("result = %+v, want redirect error", res)
 	}
@@ -131,7 +131,7 @@ func TestProbeTCP(t *testing.T) {
 		}
 	}()
 
-	p := NewProber()
+	p := NewProber(AllowPrivateTargets())
 	res := p.Probe(context.Background(), Target{
 		Kind: "tcp", Host: "127.0.0.1", Port: addr.Port, Timeout: 2 * time.Second,
 	})
@@ -156,7 +156,7 @@ func TestProbeTCP(t *testing.T) {
 }
 
 func TestProbeICMPLoopback(t *testing.T) {
-	res := NewProber().Probe(context.Background(), Target{
+	res := NewProber(AllowPrivateTargets()).Probe(context.Background(), Target{
 		Kind: "icmp", Host: "127.0.0.1", Timeout: 2 * time.Second,
 	})
 	switch {
@@ -243,6 +243,56 @@ func TestClassifyError(t *testing.T) {
 			}
 			if msg == "" {
 				t.Fatal("empty message")
+			}
+		})
+	}
+}
+
+// TestDefaultProberRefusesNonPublicTargets pins the SSRF rule at the dial layer:
+// a prober built the way the server builds it must not connect to loopback, even
+// though a real listener is sitting there.
+func TestDefaultProberRefusesNonPublicTargets(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	go func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			c.Close()
+		}
+	}()
+	port := ln.Addr().(*net.TCPAddr).Port
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		t.Error("the HTTP handler was reached; the dial should have been refused")
+	}))
+	defer srv.Close()
+
+	p := NewProber()
+	for _, tt := range []struct {
+		name string
+		tgt  Target
+	}{
+		{"tcp loopback", Target{Kind: "tcp", Host: "127.0.0.1", Port: port, Timeout: 2 * time.Second}},
+		{"tcp private", Target{Kind: "tcp", Host: "10.0.0.100", Port: 3306, Timeout: 2 * time.Second}},
+		{"tcp cgnat", Target{Kind: "tcp", Host: "100.100.100.100", Port: 80, Timeout: 2 * time.Second}},
+		{"tcp link-local", Target{Kind: "tcp", Host: "169.254.169.254", Port: 80, Timeout: 2 * time.Second}},
+		{"tcp localhost name", Target{Kind: "tcp", Host: "localhost", Port: port, Timeout: 2 * time.Second}},
+		{"http loopback", targetFor(t, srv, "/", 200)},
+		{"icmp loopback", Target{Kind: "icmp", Host: "127.0.0.1", Timeout: 2 * time.Second}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			res := p.Probe(context.Background(), tt.tgt)
+			if res.OK {
+				t.Fatalf("probe succeeded, want it blocked: %+v", res)
+			}
+			if res.Kind != KindBlocked {
+				t.Fatalf("kind = %q (%s), want %q", res.Kind, res.Err, KindBlocked)
 			}
 		})
 	}

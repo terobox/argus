@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/terobox/argus/server/monitor"
+	"github.com/terobox/argus/server/netguard"
 	"github.com/terobox/argus/server/storage"
 )
 
@@ -50,6 +51,8 @@ type monitorView struct {
 
 	CreatedAt int64 `json:"created_at"`
 	UpdatedAt int64 `json:"updated_at"`
+	// DeletedAt is set only for monitors on the deleted list.
+	DeletedAt int64 `json:"deleted_at,omitempty"`
 }
 
 func viewOf(m storage.Monitor) monitorView {
@@ -78,11 +81,18 @@ func viewOf(m storage.Monitor) monitorView {
 		DownSince:       m.DownSince,
 		CreatedAt:       m.CreatedAt,
 		UpdatedAt:       m.UpdatedAt,
+		DeletedAt:       m.DeletedAt,
 	}
 }
 
+// handleListMonitors lists live monitors, or the soft-deleted ones with
+// ?deleted=1.
 func (s *Server) handleListMonitors(w http.ResponseWriter, r *http.Request) {
-	ms, err := s.store.ListMonitors(r.Context())
+	list := s.store.ListMonitors
+	if v := r.URL.Query().Get("deleted"); v == "1" || v == "true" {
+		list = s.store.ListDeletedMonitors
+	}
+	ms, err := list(r.Context())
 	if err != nil {
 		s.logger.Error("list monitors", "err", err)
 		httpError(w, http.StatusInternalServerError, "internal error")
@@ -193,6 +203,29 @@ func (req monitorRequest) normalize(defaultInterval, defaultTimeout int) (storag
 	return m, nil
 }
 
+// vetTarget refuses a monitor whose target is, or resolves to, a non-public
+// address (loopback, private, CGNAT/Tailscale, link-local…). A monitor makes the
+// server connect to its target, so without this check anyone who can create one
+// can use argus-server to probe the network it sits in. It writes the 400 and
+// returns false when the target is refused. The attempt is recorded in the audit
+// log: someone pointing a monitor at 127.0.0.1 or a metadata address is exactly
+// what the log is for.
+func (s *Server) vetTarget(w http.ResponseWriter, r *http.Request, action string, m storage.Monitor) bool {
+	err := netguard.CheckHost(r.Context(), s.resolver, m.Target)
+	if err == nil {
+		return true
+	}
+	if !errors.Is(err, netguard.ErrBlockedAddress) {
+		// CheckHost only reports blocked addresses; anything else is unexpected.
+		s.logger.Error("vet monitor target", "target", m.Target, "err", err)
+		httpError(w, http.StatusInternalServerError, "internal error")
+		return false
+	}
+	s.auditFailed(r, action, m.Name, "blocked target "+monitorSpec(m)+": "+err.Error())
+	httpError(w, http.StatusBadRequest, err.Error())
+	return false
+}
+
 func (s *Server) monitorDefaults() (interval, timeout int) {
 	interval, timeout = defaultMonitorInterval, defaultMonitorTimeout
 	if s.monitors != nil {
@@ -213,6 +246,9 @@ func (s *Server) handleCreateMonitor(w http.ResponseWriter, r *http.Request) {
 		httpError(w, http.StatusBadRequest, err.Error())
 		return
 	}
+	if !s.vetTarget(w, r, actionMonitorCreate, m) {
+		return
+	}
 	now := time.Now().Unix()
 	m.CreatedAt = now
 	m.UpdatedAt = now
@@ -224,6 +260,7 @@ func (s *Server) handleCreateMonitor(w http.ResponseWriter, r *http.Request) {
 	}
 	m.ID = id
 	s.reloadMonitors()
+	s.audit(r, actionMonitorCreate, monitorLabel(m), monitorSpec(m))
 	writeJSON(w, http.StatusCreated, viewOf(m))
 }
 
@@ -256,6 +293,9 @@ func (s *Server) handleUpdateMonitor(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	m.ID = id
+	if !s.vetTarget(w, r, actionMonitorUpdate, m) {
+		return
+	}
 	m.CreatedAt = existing.CreatedAt
 	m.UpdatedAt = time.Now().Unix()
 	updated, err := s.store.UpdateMonitor(r.Context(), m)
@@ -269,6 +309,13 @@ func (s *Server) handleUpdateMonitor(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.reloadMonitors()
+	// Show before and after: re-pointing an existing monitor at a new target is
+	// exactly the change worth noticing.
+	detail := monitorSpec(m)
+	if before := monitorSpec(existing); before != detail {
+		detail = before + " → " + detail
+	}
+	s.audit(r, actionMonitorUpdate, monitorLabel(m), detail)
 
 	fresh, _, err := s.store.GetMonitor(r.Context(), id)
 	if err != nil {
@@ -285,13 +332,64 @@ func (s *Server) handleDeleteMonitor(w http.ResponseWriter, r *http.Request) {
 		httpError(w, http.StatusBadRequest, "invalid monitor id")
 		return
 	}
+	// Read the monitor first so the audit entry can say what was deleted. A
+	// lookup failure must not block the delete, only blur the log line.
+	existing, found, _ := s.store.GetMonitor(r.Context(), id)
 	if err := s.store.DeleteMonitor(r.Context(), id); err != nil {
 		s.logger.Error("delete monitor", "id", id, "err", err)
 		httpError(w, http.StatusInternalServerError, "internal error")
 		return
 	}
 	s.reloadMonitors()
+	if found {
+		s.audit(r, actionMonitorDelete, monitorLabel(existing), monitorSpec(existing))
+	} else {
+		s.audit(r, actionMonitorDelete, "#"+strconv.FormatInt(id, 10), "")
+	}
 	w.WriteHeader(http.StatusNoContent)
+}
+
+// handleRestoreMonitor brings a soft-deleted monitor back. The target is vetted
+// again: DNS may have changed since the monitor was deleted, and a restore must
+// not be a way around the rule that applies to creating one.
+func (s *Server) handleRestoreMonitor(w http.ResponseWriter, r *http.Request) {
+	id, ok := monitorID(r)
+	if !ok {
+		httpError(w, http.StatusBadRequest, "invalid monitor id")
+		return
+	}
+	m, found, err := s.store.GetMonitorAny(r.Context(), id)
+	if err != nil {
+		s.logger.Error("get monitor", "id", id, "err", err)
+		httpError(w, http.StatusInternalServerError, "internal error")
+		return
+	}
+	if !found || m.DeletedAt == 0 {
+		httpError(w, http.StatusNotFound, "deleted monitor not found")
+		return
+	}
+	if !s.vetTarget(w, r, actionMonitorRestore, m) {
+		return
+	}
+	restored, err := s.store.RestoreMonitor(r.Context(), id)
+	if err != nil {
+		s.logger.Error("restore monitor", "id", id, "err", err)
+		httpError(w, http.StatusInternalServerError, "internal error")
+		return
+	}
+	if !restored {
+		httpError(w, http.StatusNotFound, "deleted monitor not found")
+		return
+	}
+	s.reloadMonitors()
+	s.audit(r, actionMonitorRestore, monitorLabel(m), monitorSpec(m))
+	fresh, _, err := s.store.GetMonitor(r.Context(), id)
+	if err != nil {
+		s.logger.Error("get monitor", "id", id, "err", err)
+		httpError(w, http.StatusInternalServerError, "internal error")
+		return
+	}
+	writeJSON(w, http.StatusOK, viewOf(fresh))
 }
 
 func (s *Server) handleMonitorDetail(w http.ResponseWriter, r *http.Request) {
@@ -346,6 +444,13 @@ func (s *Server) handleCheckMonitor(w http.ResponseWriter, r *http.Request) {
 		httpError(w, http.StatusInternalServerError, "internal error")
 		return
 	}
+	// A manual check makes the server connect to the monitor's target, so it is
+	// audited with the target and the outcome.
+	checkDetail := monitorSpec(m) + " → ok"
+	if !res.OK {
+		checkDetail = monitorSpec(m) + " → " + res.Kind
+	}
+	s.audit(r, actionMonitorCheck, monitorLabel(m), checkDetail)
 	out := monitorCheckResponse{Monitor: viewOf(m), OK: res.OK, TS: time.Now().Unix()}
 	if res.HasLatency {
 		v := res.LatencyMS

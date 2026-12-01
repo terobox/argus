@@ -18,7 +18,45 @@ follows at most five redirects and reads only the first 4 KiB of the body.
 
 Failures are classified so the UI can explain *why* a target is down:
 `dns`, `timeout`, `refused`, `unreachable`, `reset`, `tls`, `http_status`,
-`redirect`, `permission`, `invalid`, `unknown`.
+`redirect`, `permission`, `invalid`, `blocked`, `unknown`.
+
+## Allowed targets (SSRF protection)
+
+A monitor makes the **server** connect to its target, so without a rule anyone
+who can create a monitor could use argus-server to scan the network it sits in
+(its own loopback services, a database on a private IP, the cloud metadata
+address). Probes may therefore only reach **public** addresses. These are
+refused:
+
+| Range | What it is |
+| --- | --- |
+| `127.0.0.0/8`, `::1` | Loopback |
+| `10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`, `fc00::/7` | Private networks |
+| `100.64.0.0/10` | Carrier-grade NAT, also used by Tailscale |
+| `169.254.0.0/16`, `fe80::/10` | Link-local (includes `169.254.169.254`) |
+| `0.0.0.0/8`, `::`, multicast, `240.0.0.0/4` | Unspecified (reaches the local host), non-unicast, reserved |
+
+IPv4 hidden inside IPv6 (`::ffff:127.0.0.1`, NAT64 `64:ff9b::/96`, 6to4
+`2002::/16`) is judged as the IPv4 address it carries.
+
+It is enforced in two places, because each covers a gap in the other:
+
+1. **On create, update and restore** the target is resolved to *every* A and AAAA
+   record and the request is rejected (`400`) if any one is non-public, with the
+   offending address in the message. A refused attempt is recorded in the
+   [audit log](audit.md). A name that does not resolve at all is accepted, since
+   monitoring a host that is down is legitimate.
+2. **On every probe**, at dial time, on the address actually being connected to.
+   This stops DNS rebinding (a name that was public when saved and later points
+   at `127.0.0.1`), HTTP redirects to internal URLs, and monitors saved before
+   this rule existed — those keep running but now report `blocked`.
+
+HTTP probes also no longer honour `HTTP_PROXY`/`HTTPS_PROXY`: a proxy would hide
+the real destination from the dial-time check, and a probe is meant to test
+direct reachability anyway.
+
+To monitor something on a private network, run an agent there instead of
+probing it from the server.
 
 ## Scheduling and state
 
@@ -50,7 +88,10 @@ view renders without touching the history tables.
 
 Three tables back the feature: `monitors` (configuration + cached state),
 `monitor_results` (one row per probe), and `monitor_incidents` (down intervals).
-Deleting a monitor deletes its results and incidents in the same transaction.
+Deleting a monitor is a **soft delete**: it stops being probed and moves to the
+*Deleted* tab, keeping its configuration, results and incidents. **Restore**
+brings it back (the target is re-checked against the rule above). History is
+still aged out by `monitor.retention` like any other.
 
 Raw results and closed incidents are deleted after `monitor.retention`
 (default 720h = 30 days). An incident that is still open is never aged out: it
@@ -134,7 +175,9 @@ All routes require an admin session; mutations also require `X-CSRF-Token`.
 | `POST` | `/api/v1/monitors` | Create a monitor |
 | `GET` | `/api/v1/monitors/{id}` | One monitor |
 | `PATCH` | `/api/v1/monitors/{id}` | Replace configuration (state preserved) |
-| `DELETE` | `/api/v1/monitors/{id}` | Delete monitor and its history |
+| `GET` | `/api/v1/monitors?deleted=1` | List soft-deleted monitors |
+| `DELETE` | `/api/v1/monitors/{id}` | Soft-delete a monitor (history kept) |
+| `POST` | `/api/v1/monitors/{id}/restore` | Restore a deleted monitor |
 | `POST` | `/api/v1/monitors/{id}/check` | Probe now |
 | `GET` | `/api/v1/monitors/{id}/results?from=&to=` | Bucketed latency/availability series |
 | `GET` | `/api/v1/monitors/{id}/checks?limit=` | Newest raw probes |

@@ -17,6 +17,8 @@ const NodeTokenHeader = "X-Node-Token"
 const (
 	LoginPath  = "/api/v1/auth/login"
 	LogoutPath = "/api/v1/auth/logout"
+	// PasswordPath changes the signed-in admin's password.
+	PasswordPath = "/api/v1/auth/password"
 	MePath     = "/api/v1/auth/me"
 	NodesPath  = "/api/v1/nodes"
 
@@ -51,8 +53,20 @@ const (
 	MonitorChecksPath  = "/api/v1/monitors/{id}/checks"
 	MonitorSummaryPath = "/api/v1/monitors/{id}/summary"
 
+	// MonitorRestorePath brings a soft-deleted monitor back. Deleted monitors are
+	// listed with GET MonitorsPath?deleted=1.
+	MonitorRestorePath = "/api/v1/monitors/{id}/restore"
+
 	// AlertTestPath sends a test message through every configured notification
 	// channel, so an operator can verify webhook settings without waiting for an
 	// incident.
 	AlertTestPath = "/api/v1/alerts/test"
+
+	// AuditPath lists the admin audit log (newest first, paged with ?before=).
+	AuditPath = "/api/v1/audit"
+
+	// SessionsPath lists the active login sessions (GET) and revokes every one
+	// except the caller's (DELETE). SessionDetailPath revokes a single session.
+	SessionsPath      = "/api/v1/sessions"
+	SessionDetailPath = "/api/v1/sessions/{id}"
 )

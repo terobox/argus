@@ -32,7 +32,10 @@ func newTestServer(t *testing.T) (*Server, *storage.Store) {
 	}
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 	a := auth.New(store, logger, false, auth.DefaultSessionTTL)
-	return New(store, logger, a, nil), store
+	srv := New(store, logger, a, nil)
+	// Never touch real DNS in tests: unknown names resolve to a public address.
+	srv.SetResolver(stubResolver{})
+	return srv, store
 }
 
 // TestUnknownRoutes pins the behavior of the API-only mux: there is no SPA
