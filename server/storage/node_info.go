@@ -48,6 +48,9 @@ type NodeSummary struct {
 	LastSeen  int64
 	CPUCores  int
 	Tags      []string
+	// MonthlyCost is the optional per-node monthly fee (in the dashboard's
+	// currency); nil when unset.
+	MonthlyCost *float64
 }
 
 // ListNodeSummaries returns all nodes with their hostname, agent version, and
@@ -55,7 +58,7 @@ type NodeSummary struct {
 func (s *Store) ListNodeSummaries(ctx context.Context) ([]NodeSummary, error) {
 	rows, err := s.db.QueryContext(ctx, `
 		SELECT n.node_id, COALESCE(i.hostname, ''), COALESCE(i.agent_ver, ''),
-		       n.first_seen, n.last_seen, COALESCE(i.cpu_cores, 0), n.tags
+		       n.first_seen, n.last_seen, COALESCE(i.cpu_cores, 0), n.tags, n.monthly_cost
 		FROM nodes n LEFT JOIN node_info i ON i.node_id = n.node_id
 		ORDER BY n.node_id`)
 	if err != nil {
@@ -67,10 +70,12 @@ func (s *Store) ListNodeSummaries(ctx context.Context) ([]NodeSummary, error) {
 	for rows.Next() {
 		var n NodeSummary
 		var tags string
-		if err := rows.Scan(&n.NodeID, &n.Hostname, &n.AgentVer, &n.FirstSeen, &n.LastSeen, &n.CPUCores, &tags); err != nil {
+		var cost sql.NullFloat64
+		if err := rows.Scan(&n.NodeID, &n.Hostname, &n.AgentVer, &n.FirstSeen, &n.LastSeen, &n.CPUCores, &tags, &cost); err != nil {
 			return nil, fmt.Errorf("list node summaries scan: %w", err)
 		}
 		n.Tags = parseTags(tags)
+		n.MonthlyCost = nullableFloat(cost)
 		out = append(out, n)
 	}
 	return out, rows.Err()
@@ -91,4 +96,14 @@ func (s *Store) GetNode(ctx context.Context, nodeID string) (Node, bool, error) 
 	}
 	n.Tags = parseTags(tags)
 	return n, true, nil
+}
+
+// nullableFloat converts a nullable SQLite REAL into a *float64, so an unset
+// monthly cost stays nil rather than 0.
+func nullableFloat(nf sql.NullFloat64) *float64 {
+	if !nf.Valid {
+		return nil
+	}
+	v := nf.Float64
+	return &v
 }

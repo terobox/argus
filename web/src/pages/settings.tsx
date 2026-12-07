@@ -77,6 +77,16 @@ export function SettingsPage() {
     refresh()
   }, [])
 
+  // setCost keeps the in-memory list in sync after a cost edit commits, so the
+  // row reflects the saved value without a full refetch.
+  const setCost = (id: string, cost: number | null) => {
+    setNodes((prev) =>
+      prev
+        ? prev.map((n) => (n.node_id === id ? { ...n, monthly_cost: cost } : n))
+        : prev
+    )
+  }
+
   const create = async (e: FormEvent) => {
     e.preventDefault()
     if (!newId.trim()) return
@@ -343,6 +353,7 @@ export function SettingsPage() {
                     <th className="px-6 py-2 font-medium">Node</th>
                     <th className="px-6 py-2 font-medium">Hostname</th>
                     <th className="px-6 py-2 font-medium">Tags</th>
+                    <th className="px-6 py-2 font-medium">Cost /mo</th>
                     <th className="px-6 py-2 font-medium">Last seen</th>
                     <th className="px-6 py-2" />
                   </tr>
@@ -359,6 +370,13 @@ export function SettingsPage() {
                       <td className="px-6 py-2">{n.hostname || "—"}</td>
                       <td className="px-6 py-2 text-muted-foreground">
                         {n.tags?.length ? n.tags.join(", ") : "—"}
+                      </td>
+                      <td className="px-6 py-2">
+                        <CostCell
+                          nodeId={n.node_id}
+                          value={n.monthly_cost}
+                          onSaved={setCost}
+                        />
                       </td>
                       <td className="px-6 py-2 text-muted-foreground">
                         {lastSeenAgo(n.last_seen)}
@@ -519,5 +537,67 @@ export function SettingsPage() {
         </AlertDialogContent>
       </AlertDialog>
     </div>
+  )
+}
+
+// CostCell is an inline editor for a node's optional monthly fee. It commits on
+// blur or Enter; an empty value clears the fee, and an invalid value resets to
+// the last saved value.
+function CostCell({
+  nodeId,
+  value,
+  onSaved,
+}: {
+  nodeId: string
+  value: number | null | undefined
+  onSaved: (id: string, cost: number | null) => void
+}) {
+  const [text, setText] = useState(value == null ? "" : String(value))
+  const [busy, setBusy] = useState(false)
+
+  const reset = () => setText(value == null ? "" : String(value))
+
+  const commit = () => {
+    const trimmed = text.trim()
+    if (trimmed === "") {
+      if (value == null) return
+      setBusy(true)
+      api
+        .updateNodeCost(nodeId, null)
+        .then(() => onSaved(nodeId, null))
+        .catch(reset)
+        .finally(() => setBusy(false))
+      return
+    }
+    const num = Number(trimmed)
+    if (!Number.isFinite(num) || num < 0) {
+      reset()
+      return
+    }
+    if (num === value) return
+    setBusy(true)
+    api
+      .updateNodeCost(nodeId, num)
+      .then(() => onSaved(nodeId, num))
+      .catch(reset)
+      .finally(() => setBusy(false))
+  }
+
+  return (
+    <Input
+      type="number"
+      min="0"
+      step="0.01"
+      value={text}
+      onChange={(e) => setText(e.target.value)}
+      onBlur={commit}
+      onKeyDown={(e) => {
+        if (e.key === "Enter") e.currentTarget.blur()
+      }}
+      disabled={busy}
+      placeholder="—"
+      aria-label={`Monthly cost for ${nodeId}`}
+      className="h-7 w-24"
+    />
   )
 }

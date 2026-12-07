@@ -101,3 +101,50 @@ func TestTouchAndListNodes(t *testing.T) {
 		t.Errorf("node a last_seen = %d, want 42", nodes[0].LastSeen)
 	}
 }
+
+func TestUpdateNodeCost(t *testing.T) {
+	ctx := context.Background()
+	s := newStore(t)
+	if err := s.UpsertNode(ctx, Node{NodeID: "n1", TokenHash: HashToken("tok"), FirstSeen: 1, LastSeen: 1}); err != nil {
+		t.Fatalf("upsert: %v", err)
+	}
+
+	// Unset by default.
+	sums, err := s.ListNodeSummaries(ctx)
+	if err != nil {
+		t.Fatalf("list: %v", err)
+	}
+	if len(sums) != 1 || sums[0].MonthlyCost != nil {
+		t.Fatalf("initial cost = %+v, want nil", sums[0].MonthlyCost)
+	}
+
+	// Set a value.
+	cost := 12.5
+	if ok, err := s.UpdateNodeCost(ctx, "n1", &cost); err != nil || !ok {
+		t.Fatalf("set = (%v, %v), want (true, nil)", ok, err)
+	}
+	sums, err = s.ListNodeSummaries(ctx)
+	if err != nil {
+		t.Fatalf("list: %v", err)
+	}
+	if sums[0].MonthlyCost == nil || *sums[0].MonthlyCost != 12.5 {
+		t.Fatalf("cost = %+v, want 12.5", sums[0].MonthlyCost)
+	}
+
+	// Clearing restores nil.
+	if ok, err := s.UpdateNodeCost(ctx, "n1", nil); err != nil || !ok {
+		t.Fatalf("clear = (%v, %v), want (true, nil)", ok, err)
+	}
+	sums, err = s.ListNodeSummaries(ctx)
+	if err != nil {
+		t.Fatalf("list: %v", err)
+	}
+	if sums[0].MonthlyCost != nil {
+		t.Fatalf("cost after clear = %+v, want nil", sums[0].MonthlyCost)
+	}
+
+	// Unknown node is not created.
+	if ok, err := s.UpdateNodeCost(ctx, "ghost", &cost); err != nil || ok {
+		t.Fatalf("unknown = (%v, %v), want (false, nil)", ok, err)
+	}
+}

@@ -2,6 +2,7 @@ package api
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"regexp"
 	"strings"
@@ -32,6 +33,8 @@ type nodeView struct {
 	LastSeen     int64    `json:"last_seen"`
 	CPUCores     int      `json:"cpu_cores"`
 	Tags         []string `json:"tags"`
+	// MonthlyCost is the optional monthly fee; omitted (null) when unset.
+	MonthlyCost *float64 `json:"monthly_cost,omitempty"`
 }
 
 func (s *Server) handleListNodes(w http.ResponseWriter, r *http.Request) {
@@ -51,6 +54,7 @@ func (s *Server) handleListNodes(w http.ResponseWriter, r *http.Request) {
 			LastSeen:     n.LastSeen,
 			CPUCores:     n.CPUCores,
 			Tags:         n.Tags,
+			MonthlyCost:  n.MonthlyCost,
 		})
 	}
 	writeJSON(w, http.StatusOK, out)
@@ -182,6 +186,53 @@ func (s *Server) handleRotateNodeToken(w http.ResponseWriter, r *http.Request) {
 	}
 	s.audit(r, actionNodeRotateToken, nodeID, "")
 	writeJSON(w, http.StatusOK, createNodeResponse{NodeID: nodeID, Token: token})
+}
+
+// updateNodeRequest carries the fields a dashboard may update on a node. The
+// only editable field today is the optional monthly cost; monthly_cost absent
+// or null clears it.
+type updateNodeRequest struct {
+	MonthlyCost *float64 `json:"monthly_cost"`
+}
+
+// handleUpdateNode updates mutable, dashboard-set fields on a node. It is
+// deliberately narrow (cost only) so an agent can never change its own
+// registration through this route.
+func (s *Server) handleUpdateNode(w http.ResponseWriter, r *http.Request) {
+	nodeID := r.PathValue("node_id")
+	if nodeID == "" || !nodeIDRe.MatchString(nodeID) {
+		httpError(w, http.StatusBadRequest, "invalid node_id")
+		return
+	}
+	var req updateNodeRequest
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxSmallBodyBytes)).Decode(&req); err != nil {
+		httpError(w, http.StatusBadRequest, "invalid JSON body")
+		return
+	}
+	if req.MonthlyCost != nil && *req.MonthlyCost < 0 {
+		httpError(w, http.StatusBadRequest, "monthly_cost must be non-negative")
+		return
+	}
+	ok, err := s.store.UpdateNodeCost(r.Context(), nodeID, req.MonthlyCost)
+	if err != nil {
+		s.logger.Error("update node cost", "node_id", nodeID, "err", err)
+		httpError(w, http.StatusInternalServerError, "internal error")
+		return
+	}
+	if !ok {
+		httpError(w, http.StatusNotFound, "node not found")
+		return
+	}
+	s.audit(r, actionNodeUpdateCost, nodeID, costDetail(req.MonthlyCost))
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// costDetail renders a monthly-cost change for the audit log.
+func costDetail(cost *float64) string {
+	if cost == nil {
+		return "monthly_cost cleared"
+	}
+	return fmt.Sprintf("monthly_cost %g", *cost)
 }
 
 // normalizeTags trims whitespace and drops empty entries, so tags round-trip

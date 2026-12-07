@@ -20,6 +20,7 @@ export interface StatusEvent {
   online: boolean
   cpu_cores: number
   tags: string[]
+  monthly_cost?: number | null
   live?: NodeMetrics
 }
 

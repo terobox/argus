@@ -48,6 +48,8 @@ export interface NodeSummary {
   last_seen: number
   cpu_cores: number
   tags: string[]
+  // monthly_cost is the optional per-node monthly fee; absent or null when unset.
+  monthly_cost?: number | null
 }
 
 export interface NodeDetail {
@@ -373,6 +375,12 @@ export const api = {
     request<void>("/api/v1/nodes", {
       method: "DELETE",
       body: { node_id: nodeId },
+    }),
+  // updateNodeCost sets (or clears, with null) a node's optional monthly fee.
+  updateNodeCost: (nodeId: string, monthlyCost: number | null) =>
+    request<void>(`/api/v1/nodes/${encodeURIComponent(nodeId)}`, {
+      method: "PATCH",
+      body: { monthly_cost: monthlyCost },
     }),
   series: (id: string, from: number, to: number) =>
     request<SeriesResponse>(

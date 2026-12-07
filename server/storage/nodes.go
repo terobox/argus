@@ -60,6 +60,28 @@ func (s *Store) UpdateNodeToken(ctx context.Context, nodeID, tokenHash string) (
 	return n > 0, nil
 }
 
+// UpdateNodeCost sets a node's optional monthly fee. A nil cost clears it. It
+// reports whether the node exists and never creates or otherwise touches a node.
+func (s *Store) UpdateNodeCost(ctx context.Context, nodeID string, cost *float64) (bool, error) {
+	// A nil *float64 passed as an argument is a non-nil interface value, which
+	// the driver would store as 0. Convert it to a plain nil so the driver writes
+	// SQL NULL (unset) instead.
+	var arg any
+	if cost != nil {
+		arg = *cost
+	}
+	res, err := s.db.ExecContext(ctx,
+		`UPDATE nodes SET monthly_cost = ? WHERE node_id = ?`, arg, nodeID)
+	if err != nil {
+		return false, fmt.Errorf("update node cost: %w", err)
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return false, fmt.Errorf("update node cost: %w", err)
+	}
+	return n > 0, nil
+}
+
 // parseTags decodes a node's tags JSON column. Empty, "null", and malformed
 // values all yield an empty (non-nil) slice rather than an error, so a
 // pre-existing row (or an empty default) never breaks the read path and the API

@@ -572,3 +572,58 @@ func TestRotateNodeToken(t *testing.T) {
 		t.Fatalf("rotate unknown node = %d, want 404", rr.Code)
 	}
 }
+
+func TestUpdateNodeCostAPI(t *testing.T) {
+	srv, store := newTestServer(t)
+	seedAdmin(t, store, "admin", "secret")
+	h := srv.Handler()
+	if err := store.UpsertNode(context.Background(), storage.Node{
+		NodeID: "n1", TokenHash: storage.HashToken("tok"), FirstSeen: 1, LastSeen: 1,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	cookie, csrf := login(t, h, "admin", "secret")
+
+	// Cost update is a mutation: it needs CSRF.
+	rr := doJSON(t, h, http.MethodPatch, "/api/v1/nodes/n1", cookie, "", map[string]any{"monthly_cost": 12.5})
+	if rr.Code != http.StatusForbidden {
+		t.Fatalf("patch without csrf = %d, want 403", rr.Code)
+	}
+
+	// Set a cost.
+	rr = doJSON(t, h, http.MethodPatch, "/api/v1/nodes/n1", cookie, csrf, map[string]any{"monthly_cost": 12.5})
+	if rr.Code != http.StatusNoContent {
+		t.Fatalf("patch = %d; body=%s", rr.Code, rr.Body.String())
+	}
+
+	// The list now reflects it.
+	rr = doJSON(t, h, http.MethodGet, protocol.NodesPath, cookie, "", nil)
+	if rr.Code != http.StatusOK {
+		t.Fatalf("list = %d", rr.Code)
+	}
+	var list []nodeView
+	if err := json.Unmarshal(rr.Body.Bytes(), &list); err != nil {
+		t.Fatal(err)
+	}
+	if len(list) != 1 || list[0].MonthlyCost == nil || *list[0].MonthlyCost != 12.5 {
+		t.Fatalf("list = %+v, want monthly_cost 12.5", list)
+	}
+
+	// A negative value is rejected.
+	rr = doJSON(t, h, http.MethodPatch, "/api/v1/nodes/n1", cookie, csrf, map[string]any{"monthly_cost": -1})
+	if rr.Code != http.StatusBadRequest {
+		t.Fatalf("negative = %d, want 400", rr.Code)
+	}
+
+	// null clears it.
+	rr = doJSON(t, h, http.MethodPatch, "/api/v1/nodes/n1", cookie, csrf, map[string]any{"monthly_cost": nil})
+	if rr.Code != http.StatusNoContent {
+		t.Fatalf("clear = %d", rr.Code)
+	}
+
+	// Unknown node -> 404.
+	rr = doJSON(t, h, http.MethodPatch, "/api/v1/nodes/ghost", cookie, csrf, map[string]any{"monthly_cost": 1})
+	if rr.Code != http.StatusNotFound {
+		t.Fatalf("unknown = %d, want 404", rr.Code)
+	}
+}

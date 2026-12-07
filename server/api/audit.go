@@ -17,6 +17,7 @@ const (
 	actionNodeCreate      = "node.create"
 	actionNodeDelete      = "node.delete"
 	actionNodeRotateToken = "node.rotate_token"
+	actionNodeUpdateCost  = "node.update_cost"
 	actionMonitorCreate   = "monitor.create"
 	actionMonitorUpdate   = "monitor.update"
 	actionMonitorDelete   = "monitor.delete"

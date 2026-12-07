@@ -1,21 +1,36 @@
 import { useMemo, useState } from "react"
 import type { ReactNode } from "react"
 import { Link } from "react-router-dom"
-import { Search, X } from "lucide-react"
+import { Eye, EyeOff, Search, X } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { Card, CardContent } from "@/components/ui/card"
 import { Input } from "@/components/ui/input"
 import { useNodesStream, type StatusEvent } from "@/lib/sse"
-import { formatBytes, formatRate, lastSeenAgo } from "@/lib/format"
+import { formatBytes, formatCost, formatRate, lastSeenAgo } from "@/lib/format"
 import { cn } from "@/lib/utils"
 
 const GRID =
   "grid grid-cols-[minmax(190px,1.5fr)_minmax(56px,0.6fr)_minmax(150px,1.1fr)_minmax(150px,1.1fr)_minmax(150px,1.2fr)_minmax(64px,0.6fr)] items-center gap-x-4"
+const GRID_COST =
+  "grid grid-cols-[minmax(190px,1.5fr)_minmax(56px,0.6fr)_minmax(150px,1.1fr)_minmax(150px,1.1fr)_minmax(150px,1.2fr)_minmax(64px,0.6fr)_minmax(72px,0.6fr)] items-center gap-x-4"
+
+// COST_KEY records whether the monthly-cost column is visible. It lives in
+// localStorage so the choice survives reloads without touching the server.
+const COST_KEY = "argus.overview.showCost"
+
+function readShowCost(): boolean {
+  try {
+    return localStorage.getItem(COST_KEY) !== "0"
+  } catch {
+    return true
+  }
+}
 
 export function OverviewPage() {
   const { nodes, connected } = useNodesStream()
   const [tag, setTag] = useState<string | null>(null)
   const [query, setQuery] = useState("")
+  const [showCost, setShowCost] = useState<boolean>(readShowCost)
 
   const all = nodes ?? []
   const tags = useMemo(
@@ -39,14 +54,51 @@ export function OverviewPage() {
   const online = filtered.filter((n) => n.online).length
   const hasFilters = tag !== null || q !== ""
 
+  const grid = showCost ? GRID_COST : GRID
+  const totalCost = (nodes ?? []).reduce(
+    (sum, n) => sum + (typeof n.monthly_cost === "number" ? n.monthly_cost : 0),
+    0
+  )
+  const toggleCost = () => {
+    setShowCost((prev) => {
+      const next = !prev
+      try {
+        localStorage.setItem(COST_KEY, next ? "1" : "0")
+      } catch {
+        // Storage may be unavailable; the toggle still applies for this session.
+      }
+      return next
+    })
+  }
+
   return (
     <div className="flex flex-col gap-4">
-      <header>
-        <h1 className="text-lg font-semibold">Overview</h1>
-        <p className="text-sm text-muted-foreground">
-          {connected ? "Live" : "Connecting…"} · {online} of {filtered.length}{" "}
-          online · updates every 5s
-        </p>
+      <header className="flex flex-wrap items-start justify-between gap-3">
+        <div>
+          <h1 className="text-lg font-semibold">Overview</h1>
+          <p className="text-sm text-muted-foreground">
+            {connected ? "Live" : "Connecting…"} · {online} of {filtered.length}{" "}
+            online · updates every 5s
+          </p>
+        </div>
+        <div className="flex items-center gap-1.5">
+          <span className="text-sm text-muted-foreground">
+            Cost{" "}
+            <span className="font-medium text-foreground tabular-nums">
+              {nodes === null ? "—" : formatCost(totalCost)}
+            </span>
+            /mo
+          </span>
+          <Button
+            variant="ghost"
+            size="icon-sm"
+            onClick={toggleCost}
+            aria-label={showCost ? "Hide cost column" : "Show cost column"}
+            title={showCost ? "Hide cost column" : "Show cost column"}
+          >
+            {showCost ? <EyeOff /> : <Eye />}
+          </Button>
+        </div>
       </header>
 
       {nodes !== null && all.length > 0 && (
@@ -120,7 +172,7 @@ export function OverviewPage() {
             <div className="min-w-205">
               <div
                 className={cn(
-                  GRID,
+                  grid,
                   "border-b border-border px-3 py-2 text-xs text-muted-foreground"
                 )}
               >
@@ -130,6 +182,7 @@ export function OverviewPage() {
                 <span className="text-right">Disk</span>
                 <span className="text-right">Network ↓ / ↑</span>
                 <span className="text-right">Agent</span>
+                {showCost && <span className="text-right">Cost</span>}
               </div>
               {filtered.map((n) => {
                 const isPending = n.last_seen <= 0
@@ -138,7 +191,7 @@ export function OverviewPage() {
                     key={n.node_id}
                     to={`/nodes/${encodeURIComponent(n.node_id)}`}
                     className={cn(
-                      GRID,
+                      grid,
                       "border-b border-border/50 px-3 py-2 text-sm transition-colors last:border-0 hover:bg-accent",
                       isPending && "opacity-60"
                     )}
@@ -172,6 +225,13 @@ export function OverviewPage() {
                     <span className="text-right font-mono text-xs text-muted-foreground">
                       {n.agent_version || "—"}
                     </span>
+                    {showCost && (
+                      <span className="text-right font-medium tabular-nums">
+                        {n.monthly_cost != null
+                          ? formatCost(n.monthly_cost)
+                          : "—"}
+                      </span>
+                    )}
                   </Link>
                 )
               })}
@@ -227,6 +287,16 @@ export function OverviewPage() {
                     ↓ {n.live ? formatRate(n.live.net_rx_rate) : "—"} · ↑{" "}
                     {n.live ? formatRate(n.live.net_tx_rate) : "—"}
                   </div>
+                  {showCost && (
+                    <div className="mt-1 text-[11px] text-muted-foreground">
+                      Cost{" "}
+                      <span className="font-medium text-foreground tabular-nums">
+                        {n.monthly_cost != null
+                          ? formatCost(n.monthly_cost)
+                          : "—"}
+                      </span>
+                    </div>
+                  )}
                 </Link>
               )
             })}

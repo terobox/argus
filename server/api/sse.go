@@ -87,6 +87,7 @@ type nodeStatus struct {
 	Online       bool         `json:"online"`
 	CPUCores     int          `json:"cpu_cores"`
 	Tags         []string     `json:"tags"`
+	MonthlyCost  *float64     `json:"monthly_cost,omitempty"`
 	Live         *nodeMetrics `json:"live,omitempty"`
 }
 
@@ -186,6 +187,7 @@ func (s *Server) buildStatusPayload(ctx context.Context) ([]byte, error) {
 			Online:       now-n.LastSeen <= int64(nodeOfflineAfter/time.Second),
 			CPUCores:     n.CPUCores,
 			Tags:         n.Tags,
+			MonthlyCost:  n.MonthlyCost,
 		}
 		if lv, ok := s.latest.get(n.NodeID); ok {
 			m := &nodeMetrics{

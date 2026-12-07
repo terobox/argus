@@ -59,6 +59,10 @@ func (s *Store) Migrate(ctx context.Context) error {
 		`ALTER TABLE nodes ADD COLUMN tags TEXT NOT NULL DEFAULT ''`); err != nil {
 		return err
 	}
+	if err := s.ensureColumn(ctx, "nodes", "monthly_cost",
+		`ALTER TABLE nodes ADD COLUMN monthly_cost REAL`); err != nil {
+		return err
+	}
 	if err := s.ensureColumn(ctx, "alert_state", "reminders",
 		`ALTER TABLE alert_state ADD COLUMN reminders INTEGER NOT NULL DEFAULT 0`); err != nil {
 		return err

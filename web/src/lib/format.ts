@@ -14,6 +14,14 @@ export function formatRate(n: number): string {
   return `${formatBytes(n)}/s`
 }
 
+// formatCost renders a monthly fee with a "$" prefix, dropping the decimals when
+// the value is whole. Non-finite input renders as an em dash.
+export function formatCost(n: number): string {
+  if (!Number.isFinite(n)) return "—"
+  const rounded = Math.round(n * 100) / 100
+  return `$${Number.isInteger(rounded) ? rounded.toFixed(0) : rounded.toFixed(2)}`
+}
+
 export function formatPercent(n: number): string {
   return `${n.toFixed(0)}%`
 }
