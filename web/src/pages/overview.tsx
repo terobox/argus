@@ -1,7 +1,7 @@
 import { useMemo, useState } from "react"
 import type { ReactNode } from "react"
 import { Link } from "react-router-dom"
-import { Eye, EyeOff, Search, X } from "lucide-react"
+import { DollarSign, EyeOff, Search, X } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { Card, CardContent } from "@/components/ui/card"
 import { Input } from "@/components/ui/input"
@@ -82,21 +82,23 @@ export function OverviewPage() {
           </p>
         </div>
         <div className="flex items-center gap-1.5">
-          <span className="text-sm text-muted-foreground">
-            Cost{" "}
-            <span className="font-medium text-foreground tabular-nums">
-              {nodes === null ? "—" : formatCost(totalCost)}
+          {showCost && (
+            <span className="text-sm text-muted-foreground">
+              Cost{" "}
+              <span className="font-medium text-foreground tabular-nums">
+                {nodes === null ? "—" : formatCost(totalCost)}
+              </span>
+              /mo
             </span>
-            /mo
-          </span>
+          )}
           <Button
             variant="ghost"
             size="icon-sm"
             onClick={toggleCost}
-            aria-label={showCost ? "Hide cost column" : "Show cost column"}
-            title={showCost ? "Hide cost column" : "Show cost column"}
+            aria-label={showCost ? "Hide cost" : "Show cost"}
+            title={showCost ? "Hide cost" : "Show cost"}
           >
-            {showCost ? <EyeOff /> : <Eye />}
+            {showCost ? <EyeOff /> : <DollarSign />}
           </Button>
         </div>
       </header>
